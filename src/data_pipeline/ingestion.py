@@ -59,6 +59,8 @@ FORMATOS_ACEITOS = [
     ".ogg",
     ".mp3",
     ".wav",
+    ".webm",
+    ".m4a",
     ".pdf",
     ".docx",
     ".txt",
@@ -476,7 +478,7 @@ def extrair_segmentos(arquivo: Path) -> list[tuple[str, str]]:
     if extensao in [".png", ".jpg", ".jpeg"]:
         texto = extrair_texto_imagem(str(arquivo))
         return [("imagem", texto)] if texto else []
-    if extensao in [".ogg", ".mp3", ".wav"]:
+    if extensao in [".ogg", ".mp3", ".wav", ".webm", ".m4a"]:
         return transcrever_audio_com_tempos(str(arquivo))
     if extensao == ".pdf":
         return extrair_paginas_pdf(str(arquivo))
@@ -524,7 +526,7 @@ def identificar_tipo(arquivo: Path) -> str:
 
     if extensao in [".png", ".jpg", ".jpeg"]:
         return "ocr"
-    elif extensao in [".ogg", ".mp3", ".wav"]:
+    elif extensao in [".ogg", ".mp3", ".wav", ".webm", ".m4a"]:
         return "audio"
     else:
         return "texto"

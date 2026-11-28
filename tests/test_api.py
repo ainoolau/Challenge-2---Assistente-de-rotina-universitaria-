@@ -625,6 +625,44 @@ def test_document_upload_rejects_invalid_and_oversized(api_client):
     )
 
 
+def test_document_upload_accepts_audio_extensions_offline(tmp_path, monkeypatch):
+    from qdrant_client import QdrantClient
+
+    import src.data_pipeline.ingestion as ingestion_mod
+    import src.data_pipeline.retrieval as retrieval_mod
+
+    class Embedder:
+        def encode(self, sentences, **kwargs):
+            return [[1.0] + [0.0] * 383 for _ in sentences]
+
+    qdrant = QdrantClient(":memory:")
+    qdrant.close = lambda: None  # type: ignore[method-assign]
+    monkeypatch.setattr(retrieval_mod, "get_client", lambda *a, **k: qdrant)
+    monkeypatch.setattr(retrieval_mod, "load_embedder", lambda *a, **k: Embedder())
+    monkeypatch.setattr(
+        ingestion_mod,
+        "extrair_segmentos",
+        lambda path: [("00:00-00:08", "A monitoria mudou para sala B2 na quinta.")],
+    )
+
+    app = create_app(db_path=tmp_path / "audio_upload.db")
+    with TestClient(app) as client:
+        _create_session(client)
+        for filename in ("nota_voz.webm", "nota_voz.m4a", "audio_rotina.ogg"):
+            res = client.post(
+                "/documents/upload",
+                files={"file": (filename, b"fake-audio-bytes")},
+            )
+            assert res.status_code == 201, res.text
+            assert res.json()["filename"] == filename
+            assert res.json()["chunks"] >= 1
+        docs = client.get("/documents")
+        assert docs.status_code == 200
+        names = {d["filename"] for d in docs.json()}
+        assert {"nota_voz.webm", "nota_voz.m4a", "audio_rotina.ogg"} <= names
+    QdrantClient.close(qdrant)
+
+
 def test_upload_chat_isolation_and_demo_end_to_end(tmp_path, monkeypatch):
     from qdrant_client import QdrantClient, models
 
