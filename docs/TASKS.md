@@ -73,9 +73,11 @@ Todas as 5 trilhas abaixo estão priorizadas para execução imediata rumo à en
 
 ---
 
-## 3. Backlog Plus / Pós-MVP (Se sobrar tempo antes de `11/12/2026` ou Fase 2)
+## 3. Backlog Plus / Pós-MVP e Cortes Documentados (Ver `docs/MEMORY.md#M-09`)
 
-- [ ] `P2-01`: Exportação e importação de agenda em formato `.ics`.
+- [ ] `P2-01` (`#70` / `TASK-F4-06`): Exportação e importação de agenda em formato `.ics` (`P2` — somente se sobrar tempo após Deploy Público `#83` e Entrega Final `#85`).
 - [ ] `P2-02`: Integração com Google Calendar (OAuth + sincronização somente após confirmação).
-- [ ] `P2-03`: Novos testes de fine-tuning de embeddings (exclusivamente após validação do chunking estrutural e contextual retrieval).
+- [ ] `P2-03` (`#16` / `TASK-F3-02` — ver `M-04`): Novos testes de fine-tuning de embeddings (pausado/fora do MVP; arquitetura estrutural + reranking alcançou `MRR = 0.9318` sem overfitting).
 - [ ] `P2-04`: Importação assistida de grades horárias direto do SIGAA / upload mobile via câmera.
+- [ ] `P2-05` (`#52` / `TASK-F2-04` — ver `M-09`): Extrator JSON dedicado de datas/horários com origem verificável (adiado para Pós-MVP; consulta de datas com fonte literal e confirmação já coberta pelo pipeline multiagente).
+- [x] `Corte MVP` (`#53` / `TASK-F2-05` — ver `M-09`): Fixtures sintéticas extras dispensadas no MVP porque os testes P0 (`test_ingestion_audit.py`, `test_chunking_structural.py`, `test_reranker.py`, `test_api.py`) já cobrem os formatos multimodais e a sanitização LGPD.
