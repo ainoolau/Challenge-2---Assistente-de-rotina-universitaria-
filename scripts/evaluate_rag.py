@@ -1,5 +1,6 @@
 """Script de Avaliação Formal de Retrieval (Evaluation Benchmark Completo)."""
 
+import argparse
 import json
 import os
 import sys
@@ -13,6 +14,16 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.data_pipeline.reranker import (  # noqa: E402
+    BIENCODER_GUARDRAIL_THRESHOLD,
+    DEFAULT_RERANKER_ALPHA,
+    DEFAULT_RERANKER_CANDIDATES,
+    DEFAULT_RERANKER_MODEL,
+    RERANKER_GUARDRAIL_THRESHOLD,
+    load_reranker,
+    rerank_hits,
+)
+from src.data_pipeline.retrieval import SearchHit  # noqa: E402
 from src.mlops.tracker import get_default_tracker  # noqa: E402
 
 warnings.filterwarnings("ignore", category=UserWarning, module="qdrant_client")
@@ -68,10 +79,14 @@ def build_mlflow_eval_params(
     collection: str = COLLECTION_NAME,
     top_k: int = 3,
     threshold: float = SIMILARITY_THRESHOLD,
+    reranker: str = "none",
+    candidate_k: int | None = None,
+    fusion_alpha: float | None = None,
+    dataset: str | None = None,
 ) -> dict[str, Any]:
     """Monta parâmetros auditáveis do benchmark a partir da coleção e execução reais."""
     meta = extract_verified_collection_metadata(payloads)
-    return {
+    params: dict[str, Any] = {
         "embedding_model": embedding_model,
         "collection": collection,
         "ingestion_version": meta["ingestion_version"],
@@ -80,9 +95,15 @@ def build_mlflow_eval_params(
         "chunk_overlap": meta["chunk_overlap"],
         "top_k": top_k,
         "threshold": threshold,
-        # Este script executa busca vetorial direta sem etapa de reranking.
-        "reranker": "none",
+        "reranker": reranker,
     }
+    if candidate_k is not None:
+        params["candidate_k"] = candidate_k
+    if fusion_alpha is not None:
+        params["fusion_alpha"] = fusion_alpha
+    if dataset is not None:
+        params["dataset"] = dataset
+    return params
 
 
 EVAL_DATASET = [
@@ -178,21 +199,82 @@ EVAL_DATASET = [
 ]
 
 
-def run_evaluation():
+def _load_eval_items(dataset: str) -> list[dict[str, Any]]:
+    if dataset == "sprint2":
+        return [
+            {
+                "query_id": f"EV-{idx:02d}",
+                "query": item["query"],
+                "expected_sources": (
+                    [item["expected_source"]] if item["expected_source"] else []
+                ),
+                "expected_keywords": item["expected_keywords"],
+                "category": item["category"],
+                "is_negative": item["is_negative"],
+            }
+            for idx, item in enumerate(EVAL_DATASET, start=1)
+        ]
+
+    golden_path = PROJECT_ROOT / "tests" / "benchmark_llm_rag_queries.json"
+    raw = json.loads(golden_path.read_text(encoding="utf-8"))
+    return [
+        {
+            "query_id": q["query_id"],
+            "query": q["question"],
+            "expected_sources": list(q.get("accepted_sources") or []),
+            "expected_keywords": list(q.get("expected_keywords") or []),
+            "category": q.get("category", "Golden Set"),
+            "is_negative": bool(q.get("out_of_domain", False)),
+        }
+        for q in raw["queries"]
+    ]
+
+
+def run_evaluation(
+    *,
+    use_reranker: bool = False,
+    reranker_model: str = DEFAULT_RERANKER_MODEL,
+    candidate_k: int = DEFAULT_RERANKER_CANDIDATES,
+    fusion_alpha: float = DEFAULT_RERANKER_ALPHA,
+    threshold: float | None = None,
+    dataset: str = "sprint2",
+    qdrant_path: Path | None = None,
+    output_path: Path = Path("reports/evaluation_summary.json"),
+    run_name: str | None = None,
+) -> dict[str, Any]:
     from qdrant_client import QdrantClient
     from sentence_transformers import SentenceTransformer
+
+    effective_threshold = (
+        threshold
+        if threshold is not None
+        else (
+            RERANKER_GUARDRAIL_THRESHOLD
+            if use_reranker
+            else BIENCODER_GUARDRAIL_THRESHOLD
+        )
+    )
+    reranker_label = reranker_model if use_reranker else "none"
+    eval_items = _load_eval_items(dataset)
 
     print("=" * 75)
     print("   BENCHMARK FORMAL DE RETRIEVAL — HOMOLOGAÇÃO & ROBUSTEZ")
     print(f"   Coleção: {COLLECTION_NAME} | Modelo: {MODEL_NAME}")
+    print(
+        f"   Dataset: {dataset} | Reranker: {reranker_label} | "
+        f"Threshold: {effective_threshold:.2f}"
+    )
     print("=" * 75)
 
     qdrant_url = os.getenv("QDRANT_URL")
-    if qdrant_url:
+    if qdrant_path is not None:
+        client = QdrantClient(path=str(qdrant_path))
+    elif qdrant_url:
         client = QdrantClient(url=qdrant_url, api_key=os.getenv("QDRANT_API_KEY"))
     else:
         client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT)
     model = SentenceTransformer(MODEL_NAME)
+    reranker = load_reranker(reranker_model) if use_reranker else None
 
     chunk_count = 0
     try:
@@ -209,6 +291,7 @@ def run_evaluation():
     keyword_hits = 0
     negative_abstained = 0
     negative_top_scores: list[float] = []
+    factual_top_scores: list[float] = []
     observed_payloads: list[dict[str, Any]] = []
     try:
         scrolled, _ = client.scroll(
@@ -221,111 +304,154 @@ def run_evaluation():
     except Exception:
         observed_payloads = []
 
-    valid_queries_count = sum(1 for q in EVAL_DATASET if not q["is_negative"])
-    negative_queries_count = sum(1 for q in EVAL_DATASET if q["is_negative"])
+    valid_queries_count = sum(1 for q in eval_items if not q["is_negative"])
+    negative_queries_count = sum(1 for q in eval_items if q["is_negative"])
 
     print(
-        f"[*] Executando {len(EVAL_DATASET)} queries "
+        f"[*] Executando {len(eval_items)} queries "
         f"({valid_queries_count} factuais + {negative_queries_count} fora de escopo)...\n"
     )
 
-    for idx, item in enumerate(EVAL_DATASET, start=1):
-        query = item["query"]
-        expected_src = item["expected_source"]
-        expected_kws = item["expected_keywords"]
-        category = item["category"]
-        is_negative = item["is_negative"]
+    try:
+        fetch_limit = max(5, candidate_k) if reranker is not None else 5
+        for idx, item in enumerate(eval_items, start=1):
+            query = item["query"]
+            expected_sources: list[str] = item["expected_sources"]
+            expected_kws: list[str] = item["expected_keywords"]
+            category = item["category"]
+            is_negative = item["is_negative"]
 
-        t0 = time.perf_counter()
-        query_vector = model.encode(query).tolist()
+            t0 = time.perf_counter()
+            query_vector = model.encode(query, normalize_embeddings=True).tolist()
 
-        try:
-            response = client.query_points(
-                collection_name=COLLECTION_NAME,
-                query=query_vector,
-                limit=5,
-                with_payload=True,
-            )
-            points = response.points
-        except AttributeError:
-            points = client.search(
-                collection_name=COLLECTION_NAME,
-                query_vector=query_vector,
-                limit=5,
-                with_payload=True,
-            )
-        elapsed_ms = (time.perf_counter() - t0) * 1000
-        latencies.append(elapsed_ms)
+            try:
+                response = client.query_points(
+                    collection_name=COLLECTION_NAME,
+                    query=query_vector,
+                    limit=fetch_limit,
+                    with_payload=True,
+                )
+                raw_points = response.points
+            except AttributeError:
+                raw_points = client.search(
+                    collection_name=COLLECTION_NAME,
+                    query_vector=query_vector,
+                    limit=fetch_limit,
+                    with_payload=True,
+                )
 
-        top_score = points[0].score if points else 0.0
-        if not observed_payloads and points:
-            observed_payloads.extend(dict(p.payload or {}) for p in points)
+            hits = [
+                SearchHit(
+                    score=float(p.score),
+                    source=str((p.payload or {}).get("source", "")),
+                    text=str((p.payload or {}).get("text", "")),
+                    task_type=(p.payload or {}).get("task_type"),
+                    chunk_index=(p.payload or {}).get(
+                        "chunk_index", (p.payload or {}).get("chunk_id")
+                    ),
+                    source_id=(p.payload or {}).get("source_id"),
+                    title=(p.payload or {}).get("title"),
+                    page_or_time=(p.payload or {}).get("page_or_time"),
+                    corpus_scope=(p.payload or {}).get("corpus_scope"),
+                    ingestion_version=(p.payload or {}).get("ingestion_version"),
+                )
+                for p in raw_points
+            ]
+            if reranker is not None and hits:
+                hits = rerank_hits(
+                    query,
+                    hits,
+                    reranker,
+                    top_k=5,
+                    alpha=fusion_alpha,
+                )
+            else:
+                hits = hits[:5]
 
-        if is_negative:
-            negative_top_scores.append(float(top_score))
-            status = (
-                "ABSTENÇÃO CORRETA"
-                if top_score < SIMILARITY_THRESHOLD
-                else "ALERTA: SCORE ELEVADO"
-            )
-            if top_score < SIMILARITY_THRESHOLD:
-                negative_abstained += 1
-            top1_source = (
-                Path(points[0].payload.get("source", "")).name if points else "Nenhum"
-            )
+            elapsed_ms = (time.perf_counter() - t0) * 1000
+            latencies.append(elapsed_ms)
+
+            top_score = hits[0].score if hits else 0.0
+            if not observed_payloads and raw_points:
+                observed_payloads.extend(dict(p.payload or {}) for p in raw_points)
+
+            if is_negative:
+                negative_top_scores.append(float(top_score))
+                status = (
+                    "ABSTENÇÃO CORRETA"
+                    if top_score < effective_threshold
+                    else "ALERTA: SCORE ELEVADO"
+                )
+                if top_score < effective_threshold:
+                    negative_abstained += 1
+                top1_source = Path(hits[0].source).name if hits else "Nenhum"
+                print(f"[{idx}] {category}")
+                print(f"    Query: '{query}'")
+                print(
+                    f"    Top Score: {top_score:.4f} | Status: {status} | Latência: {elapsed_ms:.1f}ms"
+                )
+                print(f"    Top-1 Recuperado: {top1_source}\n")
+                continue
+
+            factual_top_scores.append(float(top_score))
+            found_rank = None
+            retrieved_summary = []
+            found_relevant_keyword = False
+
+            for rank, hit in enumerate(hits, start=1):
+                src = Path(hit.source).name
+                chunk_idx = hit.chunk_index if hit.chunk_index is not None else "?"
+                score = hit.score
+                text = hit.text
+
+                retrieved_summary.append(f"#{rank} {src}[c{chunk_idx}] ({score:.3f})")
+
+                if (
+                    any(exp.lower() in src.lower() for exp in expected_sources)
+                    and found_rank is None
+                ):
+                    found_rank = rank
+                    if rank <= 3 and (
+                        not expected_kws
+                        or any(kw.lower() in text.lower() for kw in expected_kws)
+                    ):
+                        found_relevant_keyword = True
+
+            rr = 1.0 / found_rank if found_rank else 0.0
+            reciprocal_ranks.append(rr)
+
+            if found_rank == 1:
+                hits_at_1 += 1
+            if found_rank and found_rank <= 3:
+                hits_at_3 += 1
+            if found_rank and found_rank <= 5:
+                hits_at_5 += 1
+            if found_relevant_keyword:
+                keyword_hits += 1
+
+            status = f"HIT (Rank #{found_rank})" if found_rank else "MISS"
             print(f"[{idx}] {category}")
             print(f"    Query: '{query}'")
             print(
-                f"    Top Score: {top_score:.3f} | Status: {status} | Latência: {elapsed_ms:.1f}ms"
+                f"    Esperado: {', '.join(expected_sources)} | "
+                f"Status: {status} | Latência: {elapsed_ms:.1f}ms"
             )
-            print(f"    Top-1 Recuperado: {top1_source}\n")
-            continue
-
-        found_rank = None
-        retrieved_summary = []
-        found_relevant_keyword = False
-
-        for rank, p in enumerate(points, start=1):
-            src = Path(p.payload.get("source", "")).name
-            chunk_idx = p.payload.get("chunk_index", p.payload.get("chunk_id", "?"))
-            score = p.score
-            text = p.payload.get("text", "")
-
-            retrieved_summary.append(f"#{rank} {src}[c{chunk_idx}] ({score:.3f})")
-
-            if expected_src in src and found_rank is None:
-                found_rank = rank
-                if rank <= 3 and any(kw.lower() in text.lower() for kw in expected_kws):
-                    found_relevant_keyword = True
-
-        rr = 1.0 / found_rank if found_rank else 0.0
-        reciprocal_ranks.append(rr)
-
-        if found_rank == 1:
-            hits_at_1 += 1
-        if found_rank and found_rank <= 3:
-            hits_at_3 += 1
-        if found_rank and found_rank <= 5:
-            hits_at_5 += 1
-        if found_relevant_keyword:
-            keyword_hits += 1
-
-        status = f"HIT (Rank #{found_rank})" if found_rank else "MISS"
-        print(f"[{idx}] {category}")
-        print(f"    Query: '{query}'")
-        print(
-            f"    Esperado: {expected_src} | Status: {status} | Latência: {elapsed_ms:.1f}ms"
-        )
-        print(f"    Top-5: {', '.join(retrieved_summary)}")
-        match_flag = "SIM" if found_relevant_keyword else "NÃO"
-        print(f"    Termo Chave no Chunk Correto (Top-3): {match_flag}\n")
+            print(f"    Top-5: {', '.join(retrieved_summary)}")
+            match_flag = "SIM" if found_relevant_keyword else "NÃO"
+            print(f"    Termo Chave no Chunk Correto (Top-3): {match_flag}\n")
+    finally:
+        client.close()
 
     mrr = sum(reciprocal_ranks) / valid_queries_count
     hit_rate_1 = (hits_at_1 / valid_queries_count) * 100
     hit_rate_3 = (hits_at_3 / valid_queries_count) * 100
     hit_rate_5 = (hits_at_5 / valid_queries_count) * 100
     keyword_match_rate = (keyword_hits / valid_queries_count) * 100
-    avg_latency = sum(latencies) / len(EVAL_DATASET)
+    avg_latency = sum(latencies) / len(eval_items)
+    min_factual_score = (
+        round(min(factual_top_scores), 4) if factual_top_scores else None
+    )
+    max_neg_score = round(max(negative_top_scores), 4) if negative_top_scores else None
 
     print("=" * 75)
     print("   RESULTADOS CONSOLIDADOS DO BENCHMARK (HOMOLOGAÇÃO + ROBUSTEZ)")
@@ -350,8 +476,9 @@ def run_evaluation():
     print(f"   • MRR (Mean Reciprocal Rank):                 {mrr:.4f}")
     print(
         f"   • Queries Negativas (Abstenção):              "
-        f"{negative_abstained}/{negative_queries_count}"
+        f"{negative_abstained}/{negative_queries_count} (top_score={max_neg_score})"
     )
+    print(f"   • Menor Top-Score Factual:                    {min_factual_score}")
     print(f"   • Latência Média Geral de Retrieval:          {avg_latency:.1f} ms")
     print("=" * 75)
 
@@ -360,10 +487,15 @@ def run_evaluation():
         embedding_model=MODEL_NAME,
         collection=COLLECTION_NAME,
         top_k=3,
-        threshold=SIMILARITY_THRESHOLD,
+        threshold=effective_threshold,
+        reranker=reranker_label,
+        candidate_k=candidate_k if use_reranker else None,
+        fusion_alpha=fusion_alpha if use_reranker else None,
+        dataset=dataset,
     )
 
-    summary_payload = {
+    summary_payload: dict[str, Any] = {
+        "dataset": dataset,
         "total_factual_queries": valid_queries_count,
         "hit_rate_at_1": hit_rate_1,
         "hit_rate_at_3": hit_rate_3,
@@ -372,9 +504,12 @@ def run_evaluation():
         "mrr": round(mrr, 4),
         "negative_cases_tested": negative_queries_count,
         "negative_abstained": negative_abstained,
-        "negative_top_score": (
-            round(max(negative_top_scores), 4) if negative_top_scores else None
-        ),
+        "negative_top_score": max_neg_score,
+        "min_factual_top_score": min_factual_score,
+        "threshold": effective_threshold,
+        "reranker": reranker_label,
+        "candidate_k": candidate_k if use_reranker else 3,
+        "fusion_alpha": fusion_alpha if use_reranker else 0.0,
         "avg_latency_ms": round(avg_latency, 2),
         "chunk_count": chunk_count,
         "ingestion_version": mlflow_params["ingestion_version"],
@@ -382,10 +517,12 @@ def run_evaluation():
         "model": MODEL_NAME,
     }
 
-    Path("reports").mkdir(exist_ok=True)
-    with open("reports/evaluation_summary.json", "w", encoding="utf-8") as f:
-        json.dump(summary_payload, f, indent=2, ensure_ascii=False)
-    print("[✓] Relatório consolidado exportado: reports/evaluation_summary.json")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(
+        json.dumps(summary_payload, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    print(f"[✓] Relatório consolidado exportado: {output_path}")
 
     logged = get_default_tracker().log_retrieval_evaluation(
         metrics={
@@ -398,17 +535,86 @@ def run_evaluation():
             "chunk_count": chunk_count,
             "negative_abstained": negative_abstained,
             "negative_cases_tested": negative_queries_count,
-            "negative_top_score": (
-                round(max(negative_top_scores), 4) if negative_top_scores else None
-            ),
+            "negative_top_score": max_neg_score,
+            "min_factual_top_score": min_factual_score,
         },
         params=mlflow_params,
+        run_name=run_name
+        or (
+            f"retrieval-{dataset}-reranked"
+            if use_reranker
+            else f"retrieval-{dataset}-baseline"
+        ),
     )
     if logged:
         print("[✓] Métricas registradas no MLflow.\n")
     else:
         print("[i] MLflow indisponível ou desabilitado (no-op seguro).\n")
+    return summary_payload
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Benchmark formal de retrieval do Vezo (baseline vs. reranker)."
+    )
+    parser.add_argument(
+        "--dataset",
+        choices=["sprint2", "golden_set"],
+        default="sprint2",
+        help="Conjunto de consultas avaliado.",
+    )
+    parser.add_argument(
+        "--reranker",
+        action="store_true",
+        help="Ativa busca em 2 etapas (Qdrant Top-10 -> Cross-Encoder -> Top-3).",
+    )
+    parser.add_argument(
+        "--reranker-model",
+        default=DEFAULT_RERANKER_MODEL,
+        help="Modelo Cross-Encoder utilizado quando --reranker estiver ativo.",
+    )
+    parser.add_argument(
+        "--candidate-k",
+        type=int,
+        default=DEFAULT_RERANKER_CANDIDATES,
+        help="Candidatos recuperados no Estágio 1 (Qdrant).",
+    )
+    parser.add_argument(
+        "--alpha",
+        type=float,
+        default=DEFAULT_RERANKER_ALPHA,
+        help="Peso alpha da fusão convexa entre Cross-Encoder e bi-encoder.",
+    )
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=None,
+        help="Limiar explícito do guardrail (padrão: 0.50 baseline / 0.24 reranker).",
+    )
+    parser.add_argument(
+        "--qdrant-path",
+        type=Path,
+        default=None,
+        help="Caminho local do Qdrant em disco (opcional; sobrepõe host/porta).",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=Path("reports/evaluation_summary.json"),
+        help="Arquivo JSON de saída do resumo consolidado.",
+    )
+    args = parser.parse_args(argv)
+    run_evaluation(
+        use_reranker=args.reranker,
+        reranker_model=args.reranker_model,
+        candidate_k=args.candidate_k,
+        fusion_alpha=args.alpha,
+        threshold=args.threshold,
+        dataset=args.dataset,
+        qdrant_path=args.qdrant_path,
+        output_path=args.output,
+    )
 
 
 if __name__ == "__main__":
-    run_evaluation()
+    main()

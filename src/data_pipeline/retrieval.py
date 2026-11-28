@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 if TYPE_CHECKING:
     from qdrant_client import QdrantClient
 
+    from .reranker import CrossEncoderLike
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -108,11 +110,17 @@ def search(
     top_k: int = 3,
     collection: str = DEFAULT_COLLECTION,
     user_id: str | None = None,
+    *,
+    reranker: CrossEncoderLike | None = None,
+    candidate_k: int = 10,
+    fusion_alpha: float = 0.50,
 ) -> list[SearchHit]:
     """Busca os top_k trechos mais próximos da pergunta.
 
     A collection usa distância cosseno, então o score fica em [-1, 1]
-    (maior = mais próximo), com ou sem normalização do vetor.
+    (maior = mais próximo), com ou sem normalização do vetor. Quando
+    `reranker` é fornecido, executa busca em 2 etapas (Qdrant `candidate_k`
+    -> Cross-Encoder + fusão convexa -> `top_k`).
     """
     vector = model.encode([query], normalize_embeddings=True, show_progress_bar=False)[
         0
@@ -133,11 +141,12 @@ def search(
         if user_id is not None
         else None
     )
+    fetch_limit = max(top_k, candidate_k) if reranker is not None else top_k
     response = client.query_points(
         collection_name=collection,
         query=[float(x) for x in vector],
         query_filter=query_filter,
-        limit=top_k,
+        limit=fetch_limit,
         with_payload=True,
     )
     hits = []
@@ -156,5 +165,15 @@ def search(
                 corpus_scope=payload.get("corpus_scope"),
                 ingestion_version=payload.get("ingestion_version"),
             )
+        )
+    if reranker is not None and hits:
+        from .reranker import rerank_hits
+
+        return rerank_hits(
+            query,
+            hits,
+            reranker,
+            top_k=top_k,
+            alpha=fusion_alpha,
         )
     return hits

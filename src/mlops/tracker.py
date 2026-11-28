@@ -364,6 +364,7 @@ class VezoMLflowTracker:
             "status": status_str,
             "source": config.get("source") if isinstance(config, dict) else None,
             "llm_model": llm_model,
+            "reranker": config.get("reranker") if isinstance(config, dict) else None,
             "threshold": config.get("threshold") if isinstance(config, dict) else None,
             "top_k": config.get("top_k") if isinstance(config, dict) else None,
             "max_corrections": (
