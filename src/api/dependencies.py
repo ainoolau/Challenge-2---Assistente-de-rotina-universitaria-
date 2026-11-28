@@ -96,13 +96,23 @@ class DefaultOrchestratorManager:
         llm = GroqLLM(LLMConfig(min_call_interval=min_interval))
         if hasattr(llm, "set_pacer"):
             llm.set_pacer(self._pacer)
+        threshold = getattr(retriever, "recommended_threshold", 0.50)
+        reranker_tag = (
+            getattr(retriever, "reranker_model", "cross-encoder")
+            if getattr(retriever, "reranker_enabled", False)
+            else "none"
+        )
         orchestrator = MultiAgentOrchestrator(
-            ResearchAgent(retriever, llm),
+            ResearchAgent(retriever, llm, threshold=threshold),
             AnalysisPlanningAgent(llm),
             ValidationAgent(llm),
             llm,
             mode="live",
-            config={"source": "fastapi"},
+            config={
+                "source": "fastapi",
+                "threshold": threshold,
+                "reranker": reranker_tag,
+            },
         )
         return orchestrator
 

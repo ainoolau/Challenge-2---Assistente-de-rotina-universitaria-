@@ -47,7 +47,7 @@ Todas as 5 trilhas abaixo estão priorizadas para execução imediata rumo à en
   - Preservar linhas completas de tabelas/calendários e cláusulas de editais (atacando lacunas em `GS-01`, `GS-05`, `GS-06`, `GS-08`);
   - Ajustar janela estrutural (`900` chars / `160` overlap) com controle real de tokens (`MAX_EMBEDDING_TOKENS = 128` do MiniLM).
 - [x] `B-02` (`P0`): Implementar **Contextual Retrieval** adicionando cabeçalho estruturado (`[Documento: ... | Perfil/Seção/Localização: ...]`) em cada chunk antes de vetorizar (`#80`).
-- [ ] `B-03` (`P1`): Implementar **busca em duas etapas com Reranking** (Qdrant Top-10 → Cross-Encoder Reranker → Top-3) e recalibrar o limiar do guardrail.
+- [x] `B-03` (`P1`): Implementar **busca em duas etapas com Reranking** (Qdrant Top-10 → Cross-Encoder `mmarco-mMiniLMv2-L12-H384-v1` + fusão `alpha=0.50` → Top-3) e recalibrar o limiar do guardrail (`0.24`), habilitável via `VEZO_ENABLE_RERANKER=true` (`#84`).
 - [ ] `B-04` (`P1`): Consolidar **`TASK-S3-05`** — reexecutar Cenário 2 (`retrieval_only`) sobre o Golden Set v1.0.0 e gerar relatório comparativo final dos 4 cenários (incluindo impacto antes/depois do chunking estrutural).
 
 ### Trilha C — Observabilidade MLOps (`src/mlops/`)

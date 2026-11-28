@@ -17,10 +17,29 @@ class Retriever(Protocol):
 
 
 class QdrantRetriever:
-    def __init__(self, local_path=None, collection=None, user_id=None):
+    def __init__(
+        self,
+        local_path=None,
+        collection=None,
+        user_id=None,
+        *,
+        use_reranker=None,
+        reranker=None,
+        reranker_model=None,
+        candidate_k=None,
+        fusion_alpha=None,
+    ):
         # Imports tardios: testes simulados não abrem banco nem carregam modelos.
         from qdrant_client.models import Distance
 
+        from src.data_pipeline.reranker import (
+            get_reranker_alpha,
+            get_reranker_candidates,
+            get_reranker_model_name,
+            is_reranker_enabled,
+            load_reranker,
+            resolve_guardrail_threshold,
+        )
         from src.data_pipeline.retrieval import (
             DEFAULT_COLLECTION,
             get_client,
@@ -29,6 +48,26 @@ class QdrantRetriever:
 
         self.collection = collection or DEFAULT_COLLECTION
         self.user_id = user_id
+        self.reranker = reranker
+        self.reranker_model = reranker_model or get_reranker_model_name()
+        self.candidate_k = (
+            int(candidate_k) if candidate_k is not None else get_reranker_candidates()
+        )
+        self.fusion_alpha = (
+            float(fusion_alpha) if fusion_alpha is not None else get_reranker_alpha()
+        )
+        self.reranker_enabled = (
+            True
+            if reranker is not None
+            else (
+                bool(use_reranker)
+                if use_reranker is not None
+                else is_reranker_enabled()
+            )
+        )
+        self.recommended_threshold = resolve_guardrail_threshold(
+            reranker_enabled=self.reranker_enabled
+        )
         if self.collection == "vezo_user_private" and not user_id:
             raise ValueError("Sessão obrigatória para consulta privada")
         try:
@@ -55,6 +94,8 @@ class QdrantRetriever:
                     "Coleção deve usar vetor único de 384 dimensões e distância COSINE"
                 )
             self.model = load_embedder()
+            if self.reranker_enabled and self.reranker is None:
+                self.reranker = load_reranker(self.reranker_model)
         except Exception:
             self.client.close()
             raise
@@ -71,6 +112,10 @@ class QdrantRetriever:
             from src.data_pipeline.retrieval import load_embedder
 
             self.model = load_embedder()
+        if self.reranker_enabled and self.reranker is None:
+            from src.data_pipeline.reranker import load_reranker
+
+            self.reranker = load_reranker(self.reranker_model)
         hits = search(
             self.client,
             self.model,
@@ -78,6 +123,9 @@ class QdrantRetriever:
             top_k=3,
             collection=self.collection,
             user_id=self.user_id,
+            reranker=self.reranker if self.reranker_enabled else None,
+            candidate_k=self.candidate_k,
+            fusion_alpha=self.fusion_alpha,
         )
         return [
             EvidenceChunk(

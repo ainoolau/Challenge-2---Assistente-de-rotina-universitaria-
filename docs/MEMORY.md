@@ -43,6 +43,14 @@
   - **Paleta:** ainda em discussão pela equipe (candidata externa fora do repositório); usar **tokens semânticos CSS** desacoplados para troca trivial posterior.
   - **Integrações externas (`.ics`, Google Calendar):** escopo plus / pós-MVP se sobrar tempo.
 
+### `M-08` — Reranking em 2 Etapas (Top-10 → Top-3) e Recalibração do Limiar (`#84`)
+- **Modelo adotado:** `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1` (multilíngue com suporte a português) sobre os `Top-10` candidatos do Qdrant (`paraphrase-multilingual-MiniLM-L12-v2`, `INGESTION_VERSION = "3.0.2"`, `265` chunks).
+- **Por que fusão convexa (`alpha = 0.50`) em vez de Cross-Encoder puro (`alpha = 1.0`):**
+  - Cross-Encoder puro (`sigmoid(logit)`) elevou `Hit@1` no Golden Set (`72,7% → 90,9%`), mas colapsou scores em transcrições ruidosas do Whisper `tiny` (`EVAL_DATASET Hit@3: 90,9% → 72,7%`) e gerou margem negativa (`GS-01 = 0.0188 < GS-12 = 0.0323`).
+  - A fusão `0.50 * sigmoid(logit) + 0.50 * cosine` preserva o intervalo `[0, 1]` (compatível com `EvidenceChunk.score`), mantém **`Hit@1 = 90,9%`** (+18,2 pp) e **`MRR = 0.9318`** (+0.0985) no Golden Set (`Hit@5 = 100%`), melhora o `EVAL_DATASET` (`Hit@1: 63,6% → 72,7%`, `MRR: 0.7424 → 0.7879`, `Hit@3 = 90,9%`) e restabelece margem positiva limpa (`+0.0501`) entre factuais (`min = 0.2667`) e `GS-12` (`0.2166`).
+- **Limiar recalibrado:** **`0.24`** quando `VEZO_ENABLE_RERANKER=true` (mantendo **`0.50`** no bi-encoder padrão). `GS-12` permanece 100% bloqueado com `0` chamadas ao LLM.
+- **Guardrail de memória/deploy:** `VEZO_ENABLE_RERANKER` vem `false` por padrão para não adicionar ~470 MB de RAM em deploys enxutos nem exigir download em CI; pode ser ativado por ambiente (`VEZO_ENABLE_RERANKER=true`). Ver [`reports/relatorio_reranking_f3_15.md`](../reports/relatorio_reranking_f3_15.md).
+
 ---
 
 ## 2. Armadilhas Operacionais e Contratos Críticos
