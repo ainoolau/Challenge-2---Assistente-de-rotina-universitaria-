@@ -891,6 +891,11 @@ def create_app(
             ".png",
             ".jpg",
             ".jpeg",
+            ".ogg",
+            ".mp3",
+            ".wav",
+            ".webm",
+            ".m4a",
         }:
             raise HTTPException(status_code=400, detail="Extensão de arquivo inválida.")
         with tempfile.TemporaryDirectory() as directory:

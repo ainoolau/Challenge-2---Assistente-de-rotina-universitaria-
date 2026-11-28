@@ -62,7 +62,7 @@ def transcrever_audio_com_tempos(caminho_audio: str) -> list[tuple[str, str]]:
     if not caminho.is_file():
         raise FileNotFoundError(f"Áudio não encontrado: {caminho}")
 
-    formatos_permitidos = {".ogg", ".mp3", ".wav"}
+    formatos_permitidos = {".ogg", ".mp3", ".wav", ".webm", ".m4a"}
 
     if caminho.suffix.lower() not in formatos_permitidos:
         raise ValueError(f"Formato não suportado: {caminho.suffix}")

@@ -6,7 +6,6 @@ import {
   ChevronDown,
   Info,
   MessageSquareText,
-  Paperclip,
   ShieldCheck,
   Target,
 } from "lucide-react";
@@ -39,10 +38,13 @@ import type {
   ChatHistoryMessage,
   ChatQueryRequest,
   ChatQueryResponse,
+  ChatScope,
+  DocumentItem,
   StudyGoal,
 } from "@/types/api";
 
 import { ChatCitations } from "./chat-citations";
+import { ChatDocuments } from "./chat-documents";
 import { ChatProposal } from "./chat-proposal";
 
 type DisplayMessage = ChatHistoryMessage & {
@@ -50,10 +52,16 @@ type DisplayMessage = ChatHistoryMessage & {
   wantsPlanning?: boolean;
 };
 
-const SUGGESTIONS = [
+const DEMO_SUGGESTIONS = [
   "Quais são as regras de frequência e bolsa da residência?",
-  "O que dizem meus documentos sobre a Residência?",
+  "Com quanto tempo de antecedência é preciso avisar para rescindir a bolsa?",
   "Quando é a aula de Econometria e como encaixar meus estudos na semana?",
+];
+
+const PRIVATE_SUGGESTIONS = [
+  "Quais prazos e regras principais aparecem nos documentos que enviei?",
+  "Quais horários ou compromissos estão nos meus documentos?",
+  "Com base nos meus documentos, como encaixar minhas metas na semana?",
 ];
 
 function formatGapLabel(item: string): string {
@@ -265,6 +273,9 @@ function AuthenticatedChat({
   timeZone,
   onSessionExpired,
 }: AuthenticatedChatProps) {
+  const [scope, setScope] = useState<ChatScope>("demo");
+  const [documents, setDocuments] = useState<DocumentItem[]>([]);
+  const [docsTick, setDocsTick] = useState(0);
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -340,6 +351,23 @@ function AuthenticatedChat({
       });
     return () => controller.abort();
   }, [goalsTick, onSessionExpired]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api.documents
+      .list(controller.signal)
+      .then((list) => {
+        if (controller.signal.aborted) return;
+        setDocuments(list);
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        if (isApiError(error) && error.kind === "unauthorized") {
+          onSessionExpired();
+        }
+      });
+    return () => controller.abort();
+  }, [docsTick, onSessionExpired]);
 
   useEffect(() => {
     const handleGoalsSync = () => {
@@ -419,6 +447,7 @@ function AuthenticatedChat({
     setMessages((items) => [...items, temporaryUser]);
 
     const payload: ChatQueryRequest = {
+      scope,
       question: normalized,
       include_session_schedule: true,
     };
@@ -515,24 +544,25 @@ function AuthenticatedChat({
   const valid =
     question.trim().length >= 5 && question.trim().length <= MAX_QUESTION_LENGTH;
   const stages = ["Pesquisando documentos", "Planejando", "Validando"];
+  const activeSuggestions =
+    scope === "private" ? PRIVATE_SUGGESTIONS : DEMO_SUGGESTIONS;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Target aria-hidden className="size-3.5 shrink-0" />
-          {goals.length > 0
-            ? `${goals.length} ${goals.length === 1 ? "meta conectada" : "metas conectadas"} para planejamento`
-            : "Sem metas cadastradas para planejamento"}
-        </p>
-        <span
-          className="flex items-center gap-2 text-xs text-muted-foreground"
-          title="Integração de documentos privados em etapa futura"
-        >
-          <Paperclip aria-hidden className="size-3.5" /> Acervo Demo · Meus
-          Documentos em breve
-        </span>
-      </div>
+      <ChatDocuments
+        scope={scope}
+        onScopeChange={setScope}
+        documents={documents}
+        onUploaded={() => setDocsTick((count) => count + 1)}
+        onSessionExpired={onSessionExpired}
+        disabled={pending}
+      />
+      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <Target aria-hidden className="size-3.5 shrink-0" />
+        {goals.length > 0
+          ? `${goals.length} ${goals.length === 1 ? "meta conectada" : "metas conectadas"} para planejamento`
+          : "Sem metas cadastradas para planejamento"}
+      </p>
       {historyLoading && <PageSkeleton label="Carregando conversa…" />}
       {historyError && (
         <Alert variant="destructive">
@@ -636,7 +666,7 @@ function AuthenticatedChat({
       )}
       {messages.length === 0 && (
         <div className="flex flex-wrap gap-2" aria-label="Sugestões de perguntas">
-          {SUGGESTIONS.map((suggestion) => (
+          {activeSuggestions.map((suggestion) => (
             <Button
               key={suggestion}
               type="button"
