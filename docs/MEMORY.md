@@ -51,6 +51,14 @@
 - **Limiar recalibrado:** **`0.24`** quando `VEZO_ENABLE_RERANKER=true` (mantendo **`0.50`** no bi-encoder padrão). `GS-12` permanece 100% bloqueado com `0` chamadas ao LLM.
 - **Guardrail de memória/deploy:** `VEZO_ENABLE_RERANKER` vem `false` por padrão para não adicionar ~470 MB de RAM em deploys enxutos nem exigir download em CI; pode ser ativado por ambiente (`VEZO_ENABLE_RERANKER=true`). Ver [`reports/relatorio_reranking_f3_15.md`](../reports/relatorio_reranking_f3_15.md).
 
+### `M-09` — Fechamento da Frente F2 e Corte Formal de Escopo Pós-MVP (`28/11/2026`)
+- **Contexto:** Com o pipeline multimodal completo entregue na `develop` (ingestão batch idempotente `#50`, sanitização LGPD/PII e segregação do corpus `#51`, chunking estrutural + Contextual Retrieval `#80`, RAG privado por sessão `#81`, upload multimodal e gravação de áudio ao vivo via navegador no PR `#107`), restavam apenas duas tasks opcionais em `Backlog` na Frente F2 (`#52` e `#53`), além do histórico de fine-tuning (`#16`).
+- **Decisão (priorização rumo à entrega final `11/12/2026`):**
+  - **`#52` (`[TASK-F2-04]` Extrator JSON estruturado de datas/horários com origem verificável):** formalmente **adiada para Pós-MVP** (`not planned` no ciclo atual). O fluxo de consulta a prazos/horários com citação literal verificada e proposta de agenda sujeita a confirmação já é atendido ponta a ponta pelo `ResearchAgent` + `planning.py` + `ChatProposal`.
+  - **`#53` (`[TASK-F2-05]` Fixtures sintéticas extras e validação de qualidade da base):** formalmente **cortada do MVP** (a própria especificação previa corte caso os testes P0 já cobrissem os três formatos). A cobertura já existe em `tests/test_ingestion_audit.py`, `tests/test_chunking_structural.py`, `tests/test_reranker.py`, `tests/test_api.py` e no benchmark real sobre os 25 documentos multimodais.
+  - **`#37` (`[US-F2-02]`) e `#30` (`[EPIC-F2-01]`):** fechados como **concluídos para o escopo do MVP** após entrega de `#3`, `#36`, `#50`, `#51`, `#80`, `#81` e PR `#107`.
+  - **Itens mantidos fora do escopo crítico do MVP (registro consolidado):** `#16` (`[TASK-F3-02]` Fine-Tuning de Embeddings — preservado em `Backlog` como referência histórica `M-04`), `#52` (`[TASK-F2-04]` — pós-MVP), `#53` (`[TASK-F2-05]` — dispensado por cobertura P0) e `#70` (`[TASK-F4-06]` Exportação `.ics` — `P2`, somente se sobrar tempo após `#83` Deploy Público e `#85` Pitch/Demo Final).
+
 ---
 
 ## 2. Armadilhas Operacionais e Contratos Críticos
