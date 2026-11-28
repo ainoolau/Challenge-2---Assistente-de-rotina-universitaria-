@@ -385,6 +385,7 @@ function AuthenticatedRoutine({
     try {
       const saved = await api.goals.create(goal);
       setGoals((prev) => prev.map((g) => (g.goal_id === goal.goal_id ? saved : g)));
+      window.dispatchEvent(new Event("vezo:goals-updated"));
     } catch (err) {
       setGoals((prev) => prev.filter((g) => g.goal_id !== goal.goal_id));
       setOptimizeError(
@@ -398,6 +399,7 @@ function AuthenticatedRoutine({
     setGoals((prev) => prev.filter((item) => item.goal_id !== goalId));
     try {
       await api.goals.remove(goalId);
+      window.dispatchEvent(new Event("vezo:goals-updated"));
     } catch (err) {
       setGoals(previous);
       setOptimizeError(

@@ -33,9 +33,12 @@ export function ChatCitations({ citations }: { citations: CitationItem[] }) {
               className="h-auto min-h-11 max-w-full whitespace-normal break-all border-accent bg-accent/40 px-2 py-2 text-left text-accent-foreground"
               aria-label={`Ver trecho da fonte ${citation.source_id}: ${citation.title || citation.source}`}
             >
-              <Icon aria-hidden className="size-3.5" />
+              <Icon aria-hidden className="size-3.5 shrink-0" />
               <span>[{citation.source_id}: {citation.title || citation.source}]</span>
-              <span className="text-xs opacity-70">{label}</span>
+              <span className="font-mono text-xs opacity-75">
+                {label}
+                {citation.page_or_time ? ` · ${citation.page_or_time}` : ""}
+              </span>
             </Button>
           );
         })}

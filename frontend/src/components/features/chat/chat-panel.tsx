@@ -1,9 +1,32 @@
 "use client";
 
-import { ArrowUp, Info, MessageSquareText, Paperclip, ShieldCheck } from "lucide-react";
+import {
+  ArrowUp,
+  CalendarPlus,
+  ChevronDown,
+  Info,
+  MessageSquareText,
+  Paperclip,
+  ShieldCheck,
+  Target,
+} from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 
+import {
+  addDaysToKey,
+  buildPlanningHorizon,
+  getWeekKeys,
+  toDateKey,
+} from "@/components/features/routine/schedule-utils";
 import { useSession } from "@/components/providers/session-provider";
 import { EmptyState } from "@/components/states/empty-state";
 import { ErrorState } from "@/components/states/error-state";
@@ -12,74 +35,219 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { api, isApiError } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import type { ChatHistoryMessage, ChatQueryResponse } from "@/types/api";
+import type {
+  ChatHistoryMessage,
+  ChatQueryRequest,
+  ChatQueryResponse,
+  StudyGoal,
+} from "@/types/api";
 
 import { ChatCitations } from "./chat-citations";
 import { ChatProposal } from "./chat-proposal";
 
 type DisplayMessage = ChatHistoryMessage & {
   response?: ChatQueryResponse;
+  wantsPlanning?: boolean;
 };
 
 const SUGGESTIONS = [
-  "Quais prazos acadêmicos devo acompanhar?",
+  "Quais são as regras de frequência e bolsa da residência?",
   "O que dizem meus documentos sobre a Residência?",
-  "Otimize minha semana com blocos de estudo.",
+  "Quando é a aula de Econometria e como encaixar meus estudos na semana?",
 ];
 
-const SAFE_FAILURE = "Nenhuma resposta foi inventada e nenhuma alteração foi feita na sua agenda.";
+function formatGapLabel(item: string): string {
+  if (item === "Evidência abaixo do limiar pré-LLM") {
+    return "Os documentos disponíveis não tiveram correspondência suficiente para responder com segurança.";
+  }
+  return item;
+}
+
+/**
+ * Remove as seções em texto bruto (Limitações / Proposta em ISO) anexadas para o CLI
+ * quando os cards estruturados correspondentes já estão renderizados no Chat.
+ */
+function formatAssistantText(
+  content: string,
+  response?: ChatQueryResponse,
+): string {
+  if (!response) return content;
+  let cleaned = content;
+  if (response.planning && response.proposal_id) {
+    cleaned = cleaned.replace(
+      /\n\nProposta de estudo \(não aplicada; requer confirmação\):[\s\S]*$/,
+      "",
+    );
+  }
+  if (response.limitations.length > 0) {
+    cleaned = cleaned.replace(/\n\nLimitações:[\s\S]*$/, "");
+  }
+  return cleaned.trim() || content;
+}
+
+const SAFE_FAILURE =
+  "Nenhuma resposta foi inventada e nenhuma alteração foi feita na sua agenda.";
 const MAX_QUESTION_LENGTH = 4000;
+
+const PLANNING_INTENT_RE =
+  /\b(otimiz\w*|planej\w*|reorgani\w*|remanej\w*|encaix\w*|aloc\w*|distribu\w*|cronograma|blocos?\s+de\s+estudo|minha\s+semana|minhas?\s+metas?|minhas?\s+demandas?|hor[aá]rios?\s+de\s+estudo)\b/i;
+
+function isPlanningQuestion(text: string): boolean {
+  return PLANNING_INTENT_RE.test(text);
+}
+
+function buildActivePlanningHorizon(timeZone: string) {
+  const now = new Date();
+  const todayKey = toDateKey(now, timeZone);
+  const current = buildPlanningHorizon(getWeekKeys(todayKey), timeZone, now);
+  if (!current.isPastWeek) return current.horizon;
+  const nextWeek = buildPlanningHorizon(
+    getWeekKeys(addDaysToKey(todayKey, 7)),
+    timeZone,
+    now,
+  );
+  return nextWeek.horizon;
+}
 
 function failureText(error: unknown): string {
   if (isApiError(error)) {
-    if (error.kind === "unavailable") return `O assistente está temporariamente indisponível (HTTP 503). ${SAFE_FAILURE}`;
-    if (error.kind === "network") return `Não foi possível conectar ao Vezo. ${SAFE_FAILURE}`;
+    if (error.kind === "unavailable") {
+      return `O assistente está temporariamente indisponível. Tente novamente em instantes. ${SAFE_FAILURE}`;
+    }
+    if (error.kind === "network") {
+      return `Não foi possível conectar ao Vezo. ${SAFE_FAILURE}`;
+    }
     return `${error.message} ${SAFE_FAILURE}`;
   }
   return `Não foi possível enviar a mensagem. ${SAFE_FAILURE}`;
 }
 
-function ChatMessage({ message }: { message: DisplayMessage }) {
+interface ChatMessageProps {
+  message: DisplayMessage;
+  goalsCount: number;
+  goalsById: Record<string, StudyGoal>;
+  timeZone: string;
+  optimizingDirect: boolean;
+  onDirectOptimize: (messageId: string) => void;
+  onSessionExpired: () => void;
+}
+
+function ChatMessage({
+  message,
+  goalsCount,
+  goalsById,
+  timeZone,
+  optimizingDirect,
+  onDirectOptimize,
+  onSessionExpired,
+}: ChatMessageProps) {
   const isAssistant = message.role === "assistant";
   const response = message.response;
   const abstained = message.abstained === true || response?.status === "abstained";
   const limitations = response?.limitations ?? [];
   const gaps = response?.gaps ?? [];
   const conflicts = response?.input_conflicts ?? [];
+  const canOfferDirectPlan =
+    isAssistant &&
+    abstained &&
+    message.wantsPlanning === true &&
+    goalsCount > 0 &&
+    !response?.planning;
 
   return (
-    <article className={cn("flex flex-col gap-2", isAssistant ? "items-start" : "items-end")}>
-      <span className="px-1 text-xs font-medium text-muted-foreground">{isAssistant ? "Vezo" : "Você"}</span>
-      <div className={cn("w-fit max-w-full rounded-xl border p-3 text-sm leading-relaxed break-words", isAssistant ? "bg-card text-card-foreground" : "bg-secondary text-secondary-foreground")}>
+    <article
+      className={cn(
+        "flex flex-col gap-2",
+        isAssistant ? "items-start" : "items-end",
+      )}
+    >
+      <span className="px-1 text-xs font-medium text-muted-foreground">
+        {isAssistant ? "Vezo" : "Você"}
+      </span>
+      <div
+        className={cn(
+          "w-fit max-w-full rounded-xl border p-3 text-sm leading-relaxed break-words",
+          isAssistant
+            ? "bg-card text-card-foreground"
+            : "bg-secondary text-secondary-foreground",
+        )}
+      >
         {abstained && (
           <div className="mb-2 flex items-center gap-2 rounded-md bg-warning-subtle p-2 text-warning-subtle-foreground">
             <ShieldCheck aria-hidden className="size-4 shrink-0" />
-            <span className="font-medium">Abstenção segura: evidências insuficientes para responder com segurança.</span>
+            <span className="font-medium">
+              Abstenção segura: evidências insuficientes para responder com segurança.
+            </span>
           </div>
         )}
-        <p className="whitespace-pre-wrap">{message.content}</p>
+        <p className="whitespace-pre-wrap">
+          {isAssistant ? formatAssistantText(message.content, response) : message.content}
+        </p>
+        {abstained && (
+          <p className="mt-2 text-xs text-muted-foreground">
+            O assistente responde com base nos documentos da base (editais, grades e
+            calendários). Para ver compromissos da sua agenda, consulte o painel de
+            Rotina.
+          </p>
+        )}
+        {canOfferDirectPlan && (
+          <div className="mt-3">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={optimizingDirect}
+              onClick={() => onDirectOptimize(message.message_id)}
+            >
+              <CalendarPlus aria-hidden />
+              {optimizingDirect
+                ? "Calculando horários…"
+                : "Sugerir horários direto da minha rotina"}
+            </Button>
+          </div>
+        )}
       </div>
       {isAssistant && (
         <div className="w-full space-y-2">
           <ChatCitations citations={message.citations} />
           {(limitations.length > 0 || gaps.length > 0 || conflicts.length > 0) && (
-            <details className="rounded-lg border border-warning bg-warning-subtle p-3 text-sm text-warning-subtle-foreground">
-              <summary className="cursor-pointer font-medium">Lacunas, limitações e conflitos</summary>
-              <ul className="mt-2 list-disc space-y-1 pl-5">
-                {gaps.map((item, index) => <li key={`gap-${index}`}>{item}</li>)}
-                {limitations.map((item, index) => <li key={`lim-${index}`}>{item}</li>)}
-                {conflicts.map((item, index) => <li key={`con-${index}`}>{item}</li>)}
+            <details className="group rounded-lg border border-warning bg-warning-subtle px-3 py-1 text-sm text-warning-subtle-foreground">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 font-medium [&::-webkit-details-marker]:hidden">
+                <span>Lacunas, limitações e conflitos</span>
+                <ChevronDown
+                  aria-hidden
+                  className="size-4 shrink-0 transition-transform group-open:rotate-180"
+                />
+              </summary>
+              <ul className="mt-1 mb-2 list-disc space-y-1 pl-5">
+                {gaps.map((item, index) => (
+                  <li key={`gap-${index}`}>{formatGapLabel(item)}</li>
+                ))}
+                {limitations.map((item, index) => (
+                  <li key={`lim-${index}`}>{item}</li>
+                ))}
+                {conflicts.map((item, index) => (
+                  <li key={`con-${index}`}>{item}</li>
+                ))}
               </ul>
             </details>
           )}
           {/* Histórico não inclui `planning`; prévia disponível na resposta atual. */}
           {response?.planning && response.proposal_id && (
-            <ChatProposal key={response.proposal_id} proposal={response.planning} proposalId={response.proposal_id} />
+            <ChatProposal
+              key={response.proposal_id}
+              proposal={response.planning}
+              proposalId={response.proposal_id}
+              goalsById={goalsById}
+              timeZone={timeZone}
+              onSessionExpired={onSessionExpired}
+            />
           )}
           {!response?.planning && message.proposal_id && (
             <p className="rounded-md border border-dashed p-2 text-xs text-muted-foreground">
               <Info aria-hidden className="mr-1 inline size-3.5" />
-              Proposta vinculada à conversa. A prévia detalhada não está disponível no histórico; consulte a agenda antes de aplicar qualquer alteração.
+              Sugestão vinculada a esta conversa. A prévia detalhada não fica salva no
+              histórico; consulte sua rotina antes de aplicar qualquer alteração.
             </p>
           )}
         </div>
@@ -88,56 +256,109 @@ function ChatMessage({ message }: { message: DisplayMessage }) {
   );
 }
 
-function AuthenticatedChat() {
+interface AuthenticatedChatProps {
+  timeZone: string;
+  onSessionExpired: () => void;
+}
+
+function AuthenticatedChat({
+  timeZone,
+  onSessionExpired,
+}: AuthenticatedChatProps) {
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyTick, setHistoryTick] = useState(0);
+  const [goals, setGoals] = useState<StudyGoal[]>([]);
+  const [goalsLoaded, setGoalsLoaded] = useState(false);
+  const [goalsTick, setGoalsTick] = useState(0);
+  const [noGoalsQuestion, setNoGoalsQuestion] = useState<string | null>(null);
   const [question, setQuestion] = useState("");
   const [pending, setPending] = useState(false);
+  const [optimizingDirect, setOptimizingDirect] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [retryQuestion, setRetryQuestion] = useState<string | null>(null);
   const [stage, setStage] = useState(0);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inFlight = useRef(false);
 
-  const loadHistory = useCallback((signal?: AbortSignal) => {
+  const goalsById = useMemo(
+    () => Object.fromEntries(goals.map((goal) => [goal.goal_id, goal])),
+    [goals],
+  );
+
+  const retryHistory = useCallback(() => {
     setHistoryLoading(true);
     setHistoryError(null);
-    api.chat.history(signal).then((history) => {
-      if (signal?.aborted) return;
-      setMessages(history);
-    }).catch((error: unknown) => {
-      if (signal?.aborted) return;
-      setHistoryError(failureText(error));
-    }).finally(() => { if (!signal?.aborted) setHistoryLoading(false); });
+    setHistoryTick((count) => count + 1);
   }, []);
 
   useEffect(() => {
     const controller = new AbortController();
-
-    api.chat.history(controller.signal)
+    api.chat
+      .history(controller.signal)
       .then((history) => {
-        if (!controller.signal.aborted) {
-          setMessages(history);
-        }
+        if (controller.signal.aborted) return;
+        setMessages(history);
+        setHistoryError(null);
       })
       .catch((error: unknown) => {
-        if (!controller.signal.aborted) {
-          setHistoryError(failureText(error));
+        if (controller.signal.aborted) return;
+        if (isApiError(error) && error.kind === "unauthorized") {
+          onSessionExpired();
+          return;
         }
+        setHistoryError(failureText(error));
       })
       .finally(() => {
         if (!controller.signal.aborted) {
           setHistoryLoading(false);
         }
       });
-
     return () => controller.abort();
+  }, [historyTick, onSessionExpired]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api.goals
+      .list(controller.signal)
+      .then((persisted) => {
+        if (controller.signal.aborted) return;
+        setGoals(persisted);
+        setGoalsLoaded(true);
+        if (persisted.length > 0) {
+          setNoGoalsQuestion(null);
+        }
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        if (isApiError(error) && error.kind === "unauthorized") {
+          onSessionExpired();
+          return;
+        }
+        setGoalsLoaded(true);
+      });
+    return () => controller.abort();
+  }, [goalsTick, onSessionExpired]);
+
+  useEffect(() => {
+    const handleGoalsSync = () => {
+      setGoalsTick((count) => count + 1);
+    };
+    window.addEventListener("vezo:goals-updated", handleGoalsSync);
+    window.addEventListener("vezo:schedule-updated", handleGoalsSync);
+    return () => {
+      window.removeEventListener("vezo:goals-updated", handleGoalsSync);
+      window.removeEventListener("vezo:schedule-updated", handleGoalsSync);
+    };
   }, []);
 
   useEffect(() => {
     if (!pending) return;
-    const interval = window.setInterval(() => setStage((current) => Math.min(2, current + 1)), 1800);
+    const interval = window.setInterval(
+      () => setStage((current) => Math.min(2, current + 1)),
+      1800,
+    );
     return () => window.clearInterval(interval);
   }, [pending]);
 
@@ -145,37 +366,133 @@ function AuthenticatedChat() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [messages, pending]);
 
-  async function send(value: string) {
+  async function send(value: string, options?: { skipGoalCheck?: boolean }) {
     const normalized = value.trim();
-    if (inFlight.current || normalized.length < 5 || normalized.length > MAX_QUESTION_LENGTH) return;
+    if (
+      inFlight.current ||
+      normalized.length < 5 ||
+      normalized.length > MAX_QUESTION_LENGTH
+    ) {
+      return;
+    }
+
+    const wantsPlanning = isPlanningQuestion(normalized);
+    let currentGoals = goals;
+    if (wantsPlanning && !goalsLoaded) {
+      try {
+        currentGoals = await api.goals.list();
+        setGoals(currentGoals);
+        setGoalsLoaded(true);
+      } catch (error: unknown) {
+        if (isApiError(error) && error.kind === "unauthorized") {
+          onSessionExpired();
+          return;
+        }
+      }
+    }
+
+    if (wantsPlanning && currentGoals.length === 0 && !options?.skipGoalCheck) {
+      setNoGoalsQuestion(normalized);
+      setSendError(null);
+      setRetryQuestion(null);
+      return;
+    }
+
+    setNoGoalsQuestion(null);
     inFlight.current = true;
     setPending(true);
     setStage(0);
     setSendError(null);
     setRetryQuestion(null);
     setQuestion("");
+
     const now = new Date().toISOString();
     const temporaryUser: DisplayMessage = {
-      message_id: `local-user-${Date.now()}`, role: "user", content: normalized,
-      abstained: null, citations: [], proposal_id: null, created_at: now,
+      message_id: `local-user-${Date.now()}`,
+      role: "user",
+      content: normalized,
+      abstained: null,
+      citations: [],
+      proposal_id: null,
+      created_at: now,
     };
     setMessages((items) => [...items, temporaryUser]);
+
+    const payload: ChatQueryRequest = {
+      question: normalized,
+      include_session_schedule: true,
+    };
+    if (wantsPlanning && currentGoals.length > 0) {
+      payload.horizon = buildActivePlanningHorizon(timeZone);
+      payload.study_goals = currentGoals;
+    }
+
     try {
-      const response = await api.chat.query({ question: normalized, include_session_schedule: true });
+      const response = await api.chat.query(payload);
       const reply: DisplayMessage = {
-        message_id: `local-answer-${response.run_id}`, role: "assistant", content: response.answer,
-        abstained: response.abstained, citations: response.citations, proposal_id: response.proposal_id,
-        created_at: new Date().toISOString(), response,
+        message_id: `local-answer-${response.run_id}`,
+        role: "assistant",
+        content: response.answer,
+        abstained: response.abstained,
+        citations: response.citations,
+        proposal_id: response.proposal_id,
+        created_at: new Date().toISOString(),
+        response,
+        wantsPlanning,
       };
       setMessages((items) => [...items, reply]);
-    } catch (error) {
+    } catch (error: unknown) {
+      setMessages((items) =>
+        items.filter((item) => item.message_id !== temporaryUser.message_id),
+      );
+      if (isApiError(error) && error.kind === "unauthorized") {
+        onSessionExpired();
+        return;
+      }
       setSendError(failureText(error));
       setRetryQuestion(normalized);
-      setMessages((items) => items.filter((item) => item.message_id !== temporaryUser.message_id));
       setQuestion(normalized);
     } finally {
       inFlight.current = false;
       setPending(false);
+    }
+  }
+
+  async function handleDirectOptimize(sourceMessageId: string) {
+    if (optimizingDirect || goals.length === 0) return;
+    setOptimizingDirect(true);
+    setSendError(null);
+    try {
+      const result = await api.schedule.optimize({
+        horizon: buildActivePlanningHorizon(timeZone),
+        study_goals: goals,
+      });
+      if (!result.planning) return;
+      setMessages((items) =>
+        items.map((item) =>
+          item.message_id === sourceMessageId
+            ? {
+                ...item,
+                proposal_id: result.proposal_id,
+                response: item.response
+                  ? {
+                      ...item.response,
+                      planning: result.planning,
+                      proposal_id: result.proposal_id,
+                    }
+                  : undefined,
+              }
+            : item,
+        ),
+      );
+    } catch (error: unknown) {
+      if (isApiError(error) && error.kind === "unauthorized") {
+        onSessionExpired();
+        return;
+      }
+      setSendError(failureText(error));
+    } finally {
+      setOptimizingDirect(false);
     }
   }
 
@@ -185,21 +502,35 @@ function AuthenticatedChat() {
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.nativeEvent.isComposing
+    ) {
       event.preventDefault();
       void send(question);
     }
   }
 
-  const valid = question.trim().length >= 5 && question.trim().length <= MAX_QUESTION_LENGTH;
+  const valid =
+    question.trim().length >= 5 && question.trim().length <= MAX_QUESTION_LENGTH;
   const stages = ["Pesquisando documentos", "Planejando", "Validando"];
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">Conversa associada à sua sessão</p>
-        <span className="flex items-center gap-2 text-xs text-muted-foreground" title="Integração de documentos privados em etapa futura">
-          <Paperclip aria-hidden className="size-3.5" /> Acervo Demo · Meus Documentos em breve
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Target aria-hidden className="size-3.5 shrink-0" />
+          {goals.length > 0
+            ? `${goals.length} ${goals.length === 1 ? "meta conectada" : "metas conectadas"} para planejamento`
+            : "Sem metas cadastradas para planejamento"}
+        </p>
+        <span
+          className="flex items-center gap-2 text-xs text-muted-foreground"
+          title="Integração de documentos privados em etapa futura"
+        >
+          <Paperclip aria-hidden className="size-3.5" /> Acervo Demo · Meus
+          Documentos em breve
         </span>
       </div>
       {historyLoading && <PageSkeleton label="Carregando conversa…" />}
@@ -207,44 +538,152 @@ function AuthenticatedChat() {
         <Alert variant="destructive">
           <AlertTitle>Não foi possível carregar o histórico</AlertTitle>
           <AlertDescription>{historyError}</AlertDescription>
-          <Button type="button" variant="outline" size="sm" className="mt-2 w-fit" onClick={() => loadHistory()}>Tentar novamente</Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="mt-2 w-fit"
+            onClick={retryHistory}
+          >
+            Tentar novamente
+          </Button>
         </Alert>
       )}
-      <div role="log" aria-live="polite" aria-label="Mensagens do chat" className="flex max-h-[55dvh] min-h-48 flex-col gap-5 overflow-y-auto rounded-lg border bg-muted/30 p-3 lg:max-h-[58dvh]">
+      <div
+        role="log"
+        aria-live="polite"
+        aria-label="Mensagens do chat"
+        className="flex max-h-[55dvh] min-h-48 flex-col gap-5 overflow-y-auto rounded-lg border bg-muted/30 p-3 lg:max-h-[58dvh]"
+      >
         {!historyLoading && messages.length === 0 && !historyError && (
           <div className="m-auto flex flex-col items-center gap-2 py-7 text-center">
-            <MessageSquareText aria-hidden className="size-7 text-muted-foreground" />
+            <MessageSquareText
+              aria-hidden
+              className="size-7 text-muted-foreground"
+            />
             <p className="font-medium">Sua conversa começa aqui</p>
-            <p className="max-w-xs text-sm text-muted-foreground">Pergunte sobre editais, prazos e planejamento de estudos. As respostas mostram fontes verificáveis.</p>
+            <p className="max-w-xs text-sm text-muted-foreground">
+              Pergunte sobre editais, prazos e planejamento de estudos. As respostas
+              mostram fontes verificáveis.
+            </p>
           </div>
         )}
-        {messages.map((message) => <ChatMessage key={message.message_id} message={message} />)}
-        {pending && <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><span className="size-2 animate-pulse rounded-full bg-primary" />{stages[stage]}…</div>}
+        {messages.map((message) => (
+          <ChatMessage
+            key={message.message_id}
+            message={message}
+            goalsCount={goals.length}
+            goalsById={goalsById}
+            timeZone={timeZone}
+            optimizingDirect={optimizingDirect}
+            onDirectOptimize={(id) => void handleDirectOptimize(id)}
+            onSessionExpired={onSessionExpired}
+          />
+        ))}
+        {pending && (
+          <div
+            role="status"
+            className="flex items-center gap-2 text-sm text-muted-foreground"
+          >
+            <span className="size-2 animate-pulse rounded-full bg-primary" />
+            {stages[stage]}…
+          </div>
+        )}
         <div ref={bottomRef} />
       </div>
+      {noGoalsQuestion && (
+        <Alert variant="warning">
+          <AlertTitle>Cadastre ao menos uma meta para planejar</AlertTitle>
+          <AlertDescription className="space-y-2">
+            <p>
+              Para o Vezo sugerir horários de estudo na sua semana, adicione primeiro
+              uma entrega, prova ou estudo no painel de Rotina.
+            </p>
+            <div className="flex flex-wrap gap-2 pt-1">
+              <Button asChild size="sm" variant="outline">
+                <Link href="/">Ir para Rotina</Link>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={pending}
+                onClick={() => void send(noGoalsQuestion, { skipGoalCheck: true })}
+              >
+                Enviar pergunta mesmo assim
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      )}
       {sendError && (
         <Alert variant="destructive">
           <AlertTitle>Não foi possível concluir a pergunta</AlertTitle>
           <AlertDescription>{sendError}</AlertDescription>
-          {retryQuestion && <Button type="button" variant="outline" size="sm" className="mt-2 w-fit" disabled={pending} onClick={() => void send(retryQuestion)}>Tentar novamente</Button>}
+          {retryQuestion && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-2 w-fit"
+              disabled={pending}
+              onClick={() => void send(retryQuestion)}
+            >
+              Tentar novamente
+            </Button>
+          )}
         </Alert>
       )}
       {messages.length === 0 && (
         <div className="flex flex-wrap gap-2" aria-label="Sugestões de perguntas">
           {SUGGESTIONS.map((suggestion) => (
-            <Button key={suggestion} type="button" size="sm" variant="outline" className="h-auto min-h-11 max-w-full whitespace-normal text-left" disabled={pending} onClick={() => void send(suggestion)}>{suggestion}</Button>
+            <Button
+              key={suggestion}
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-auto min-h-11 max-w-full whitespace-normal text-left"
+              disabled={pending}
+              onClick={() => void send(suggestion)}
+            >
+              {suggestion}
+            </Button>
           ))}
         </div>
       )}
       <form onSubmit={submit} className="space-y-2">
-        <label htmlFor="vezo-chat-input" className="text-sm font-medium">Sua pergunta</label>
+        <label htmlFor="vezo-chat-input" className="text-sm font-medium">
+          Sua pergunta
+        </label>
         <div className="flex items-end gap-2 rounded-lg border bg-card p-2">
-          <textarea id="vezo-chat-input" value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={onKeyDown}
-            rows={2} maxLength={MAX_QUESTION_LENGTH} disabled={pending} placeholder="Pergunte ao Vezo…"
-            aria-describedby="vezo-chat-hint" className="min-h-16 min-w-0 flex-1 resize-y bg-transparent p-2 text-base outline-none placeholder:text-muted-foreground" />
-          <Button type="submit" size="icon" disabled={!valid || pending || historyLoading} aria-label="Enviar pergunta"><ArrowUp aria-hidden /></Button>
+          <textarea
+            id="vezo-chat-input"
+            value={question}
+            onChange={(event) => {
+              setQuestion(event.target.value);
+              if (noGoalsQuestion) setNoGoalsQuestion(null);
+            }}
+            onKeyDown={onKeyDown}
+            rows={2}
+            maxLength={MAX_QUESTION_LENGTH}
+            disabled={pending}
+            placeholder="Pergunte ao Vezo…"
+            aria-describedby="vezo-chat-hint"
+            className="min-h-16 min-w-0 flex-1 resize-y bg-transparent p-2 text-base outline-none placeholder:text-muted-foreground"
+          />
+          <Button
+            type="submit"
+            size="icon"
+            disabled={!valid || pending || historyLoading}
+            aria-label="Enviar pergunta"
+          >
+            <ArrowUp aria-hidden />
+          </Button>
         </div>
-        <p id="vezo-chat-hint" className="text-xs text-muted-foreground">Enter para enviar · Shift+Enter para nova linha · {question.length}/{MAX_QUESTION_LENGTH} caracteres (mínimo 5)</p>
+        <p id="vezo-chat-hint" className="text-xs text-muted-foreground">
+          Enter para enviar · Shift+Enter para nova linha · {question.length}/
+          {MAX_QUESTION_LENGTH} caracteres (mínimo 5)
+        </p>
       </form>
     </div>
   );
@@ -252,20 +691,45 @@ function AuthenticatedChat() {
 
 export function ChatPanel({ className }: { className?: string }) {
   const { state, refresh } = useSession();
+  const handleSessionExpired = useCallback(() => {
+    void refresh();
+  }, [refresh]);
+
   return (
-    <section aria-labelledby="chat-titulo" className={cn("flex min-w-0 flex-col gap-4", className)}>
+    <section
+      aria-labelledby="chat-titulo"
+      className={cn("flex min-w-0 flex-col gap-4", className)}
+    >
       <header className="flex flex-col gap-1">
-        <h2 id="chat-titulo" className="text-xl font-semibold">Assistente Vezo</h2>
-        <p className="text-sm text-muted-foreground">Respostas com fontes citadas. Nenhuma mudança na agenda sem sua confirmação.</p>
+        <h2 id="chat-titulo" className="text-xl font-semibold">
+          Assistente Vezo
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          Respostas com fontes citadas. Nenhuma mudança na agenda sem sua confirmação.
+        </p>
       </header>
       {state.status === "loading" && <PageSkeleton label="Verificando sessão…" />}
-      {state.status === "error" && <ErrorState error={state.error} onRetry={() => void refresh()} />}
-      {state.status === "anonymous" && (
-        <EmptyState icon={MessageSquareText} title="Configure sua rotina primeiro"
-          description="O assistente usa sua agenda e preferências de sono para sugerir horários."
-          action={<Button asChild><Link href="/onboarding">Configurar rotina</Link></Button>} />
+      {state.status === "error" && (
+        <ErrorState error={state.error} onRetry={handleSessionExpired} />
       )}
-      {state.status === "authenticated" && <AuthenticatedChat />}
+      {state.status === "anonymous" && (
+        <EmptyState
+          icon={MessageSquareText}
+          title="Configure sua rotina primeiro"
+          description="O assistente usa sua agenda e preferências de sono para sugerir horários."
+          action={
+            <Button asChild>
+              <Link href="/onboarding">Configurar rotina</Link>
+            </Button>
+          }
+        />
+      )}
+      {state.status === "authenticated" && (
+        <AuthenticatedChat
+          timeZone={state.session.preferences.timezone}
+          onSessionExpired={handleSessionExpired}
+        />
+      )}
     </section>
   );
 }
