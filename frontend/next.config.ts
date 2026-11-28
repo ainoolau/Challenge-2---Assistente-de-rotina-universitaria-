@@ -24,6 +24,10 @@ const nextConfig: NextConfig = {
   ...(allowedDevOrigins.length > 0 ? { allowedDevOrigins } : {}),
   cacheComponents: true,
   partialPrefetching: true,
+  experimental: {
+    // O fluxo multiagente com pacing Groq pode levar >30s na primeira consulta.
+    proxyTimeout: 120_000,
+  },
   turbopack: {
     rules: {
       "*.css": {
