@@ -46,7 +46,7 @@ export function OnboardingView() {
   const { state, refresh } = useSession();
 
   return (
-    <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-4 py-6 lg:py-10">
+    <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-4 pt-7 pb-8 lg:py-10">
       {state.status === "loading" ? <PageSkeleton /> : null}
       {state.status === "error" ? (
         <ErrorState error={state.error} onRetry={() => void refresh()} />
@@ -96,7 +96,12 @@ function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences |
   }, [stepIndex]);
 
   const todayKey = toDateKey(today, wellbeing.timezone);
-  const weekKeys = getWeekKeys(todayKey);
+  const projectedOccurrences = expandOccurrences(commitments, wellbeing.timezone, today);
+  const referenceAnchorKey =
+    projectedOccurrences
+      .map((occ) => occ.payload.start.slice(0, 10))
+      .sort()[0] ?? todayKey;
+  const weekKeys = getWeekKeys(referenceAnchorKey);
   const weekLabel = `${formatDayHeader(weekKeys[0] ?? "").dayMonth} a ${
     formatDayHeader(weekKeys[6] ?? "").dayMonth
   }`;

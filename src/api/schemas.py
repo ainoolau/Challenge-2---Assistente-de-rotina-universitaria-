@@ -172,9 +172,26 @@ class ScheduleListResponse(Contract):
 class OptimizeScheduleRequest(Contract):
     horizon: Interval
     study_goals: list[StudyGoal] = Field(min_length=1, max_length=50)
+    excluded_dates: list[str] = Field(default_factory=list, max_length=14)
+    spread_across_days: bool = False
     buffer_minutes: int | None = Field(default=None, ge=0, le=120)
     max_block_minutes: int | None = Field(default=None, ge=15, le=240)
     min_block_minutes: int | None = Field(default=None, ge=1, le=60)
+
+    @field_validator("excluded_dates")
+    @classmethod
+    def valid_excluded_dates(cls, values: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for raw in values:
+            try:
+                parsed = datetime.strptime(raw.strip(), "%Y-%m-%d").date().isoformat()
+            except ValueError as exc:
+                raise ValueError(
+                    "Datas excluídas devem estar no formato YYYY-MM-DD."
+                ) from exc
+            if parsed not in cleaned:
+                cleaned.append(parsed)
+        return cleaned
 
 
 class ReallocateScheduleRequest(Contract):
@@ -217,6 +234,50 @@ class DocumentUploadResponse(Contract):
 class DocumentItem(Contract):
     filename: str
     created_at: str | None = None
+
+
+ScheduleImportAction = Literal["add", "update", "remove"]
+
+
+class ScheduleImportExtractRequest(Contract):
+    filename: str = Field(min_length=1, max_length=255)
+
+
+class ScheduleImportFromMessageRequest(Contract):
+    message: str = Field(min_length=5, max_length=2000)
+
+
+class ScheduleImportOperationResponse(Contract):
+    op_id: str
+    action: ScheduleImportAction
+    reason: str = Field(min_length=1, max_length=400)
+    target_item_id: str | None = None
+    target_label: str | None = None
+    previous_summary: str | None = None
+    item: ScheduleItemCreate | None = None
+
+
+class ScheduleImportProposalResponse(Contract):
+    proposal_id: str | None = None
+    filename: str
+    status: Literal["pending", "empty"] = "pending"
+    base_version: int = Field(ge=1)
+    requires_confirmation: Literal[True] = True
+    summary: str
+    operations: list[ScheduleImportOperationResponse] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    created_at: str | None = None
+
+
+class ScheduleImportActionResponse(Contract):
+    proposal_id: str
+    status: Literal["confirmed", "rejected"]
+    schedule_version: int = Field(ge=1)
+    added_count: int = Field(default=0, ge=0)
+    updated_count: int = Field(default=0, ge=0)
+    removed_count: int = Field(default=0, ge=0)
+    items_count: int = Field(ge=0)
+    message: str
 
 
 class ChatQueryRequest(Contract):

@@ -40,16 +40,19 @@ import type {
   ChatQueryResponse,
   ChatScope,
   DocumentItem,
+  ScheduleImportProposalResponse,
   StudyGoal,
 } from "@/types/api";
 
 import { ChatCitations } from "./chat-citations";
 import { ChatDocuments } from "./chat-documents";
+import { ChatImportProposal } from "./chat-import-proposal";
 import { ChatProposal } from "./chat-proposal";
 
 type DisplayMessage = ChatHistoryMessage & {
   response?: ChatQueryResponse;
   wantsPlanning?: boolean;
+  importProposal?: ScheduleImportProposalResponse;
 };
 
 const DEMO_SUGGESTIONS = [
@@ -60,8 +63,8 @@ const DEMO_SUGGESTIONS = [
 
 const PRIVATE_SUGGESTIONS = [
   "Quais prazos e regras principais aparecem nos documentos que enviei?",
-  "Quais horários ou compromissos estão nos meus documentos?",
-  "Com base nos meus documentos, como encaixar minhas metas na semana?",
+  "Marca consulta no dentista amanhã das 08h às 09h",
+  "Muda minha residência de sexta para remoto",
 ];
 
 function formatGapLabel(item: string): string {
@@ -73,29 +76,50 @@ function formatGapLabel(item: string): string {
 
 /**
  * Remove as seções em texto bruto (Limitações / Proposta em ISO) anexadas para o CLI
- * quando os cards estruturados correspondentes já estão renderizados no Chat.
+ * quando os cards estruturados correspondentes já estão renderizados no Chat, e troca
+ * marcações técnicas `[C1: arquivo.ext]` por rótulos legíveis `(Fonte 1)`.
  */
 function formatAssistantText(
   content: string,
   response?: ChatQueryResponse,
 ): string {
-  if (!response) return content;
   let cleaned = content;
-  if (response.planning && response.proposal_id) {
-    cleaned = cleaned.replace(
-      /\n\nProposta de estudo \(não aplicada; requer confirmação\):[\s\S]*$/,
-      "",
-    );
+  if (response) {
+    if (response.planning && response.proposal_id) {
+      cleaned = cleaned.replace(
+        /\n\nProposta de estudo \(não aplicada; requer confirmação\):[\s\S]*$/,
+        "",
+      );
+    }
+    if (response.limitations.length > 0) {
+      cleaned = cleaned.replace(/\n\nLimitações:[\s\S]*$/, "");
+    }
   }
-  if (response.limitations.length > 0) {
-    cleaned = cleaned.replace(/\n\nLimitações:[\s\S]*$/, "");
-  }
+  cleaned = cleaned.replace(/\[C(\d+):\s*[^\]]+\]/g, "(Fonte $1)");
   return cleaned.trim() || content;
 }
 
 const SAFE_FAILURE =
   "Nenhuma resposta foi inventada e nenhuma alteração foi feita na sua agenda.";
 const MAX_QUESTION_LENGTH = 4000;
+
+const QUESTION_START_RE =
+  /^\s*(qual|quais|quando|como|onde|por\s+que|porque|quanto|quantos|quantas|confere|conferir|o\s+que)\b/i;
+
+const SCHEDULE_EDIT_COMMAND_RE =
+  /\b(adicion[ae]|adicionar|marc[ae]|marcar|agend[ae]|agendar|cadastr[ae]|cadastrar|coloc[ae]|colocar|registr[ae]|registrar|desmarc[ae]|desmarcar|cancel[ae]|cancelar|remov[ae]|remover|apag[ae]|apagar|tir[ae]|tirar|exclu[ia]|excluir|mud[ae]|mudar|alter[ae]|alterar|remarc[ae]|remarcar|troc[ae]|trocar|mov[ae]|mover|pass[ae]\s+(?:minha|meu|a|o)\b)/i;
+
+function isScheduleEditCommand(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || QUESTION_START_RE.test(trimmed)) return false;
+  if (
+    trimmed.endsWith("?") &&
+    !/\b(pode|poderia|consegue|d[aá]\s+para|da\s+pra)\b/i.test(trimmed)
+  ) {
+    return false;
+  }
+  return SCHEDULE_EDIT_COMMAND_RE.test(trimmed);
+}
 
 const PLANNING_INTENT_RE =
   /\b(otimiz\w*|planej\w*|reorgani\w*|remanej\w*|encaix\w*|aloc\w*|distribu\w*|cronograma|blocos?\s+de\s+estudo|minha\s+semana|minhas?\s+metas?|minhas?\s+demandas?|hor[aá]rios?\s+de\s+estudo)\b/i;
@@ -247,6 +271,17 @@ function ChatMessage({
               proposal={response.planning}
               proposalId={response.proposal_id}
               goalsById={goalsById}
+              timeZone={timeZone}
+              onSessionExpired={onSessionExpired}
+            />
+          )}
+          {message.importProposal && (
+            <ChatImportProposal
+              key={
+                message.importProposal.proposal_id ??
+                `chat-import-${message.message_id}`
+              }
+              proposal={message.importProposal}
               timeZone={timeZone}
               onSessionExpired={onSessionExpired}
             />
@@ -404,7 +439,9 @@ function AuthenticatedChat({
       return;
     }
 
-    const wantsPlanning = isPlanningQuestion(normalized);
+    const isScheduleEdit =
+      scope === "private" && isScheduleEditCommand(normalized);
+    const wantsPlanning = !isScheduleEdit && isPlanningQuestion(normalized);
     let currentGoals = goals;
     if (wantsPlanning && !goalsLoaded) {
       try {
@@ -445,6 +482,38 @@ function AuthenticatedChat({
       created_at: now,
     };
     setMessages((items) => [...items, temporaryUser]);
+
+    if (isScheduleEdit) {
+      try {
+        const importProposal = await api.schedule.extractFromMessage(normalized);
+        const reply: DisplayMessage = {
+          message_id: `local-import-${Date.now()}`,
+          role: "assistant",
+          content: importProposal.summary,
+          abstained: false,
+          citations: [],
+          proposal_id: importProposal.proposal_id,
+          created_at: new Date().toISOString(),
+          importProposal,
+        };
+        setMessages((items) => [...items, reply]);
+      } catch (error: unknown) {
+        setMessages((items) =>
+          items.filter((item) => item.message_id !== temporaryUser.message_id),
+        );
+        if (isApiError(error) && error.kind === "unauthorized") {
+          onSessionExpired();
+          return;
+        }
+        setSendError(failureText(error));
+        setRetryQuestion(normalized);
+        setQuestion(normalized);
+      } finally {
+        inFlight.current = false;
+        setPending(false);
+      }
+      return;
+    }
 
     const payload: ChatQueryRequest = {
       scope,
@@ -495,6 +564,7 @@ function AuthenticatedChat({
       const result = await api.schedule.optimize({
         horizon: buildActivePlanningHorizon(timeZone),
         study_goals: goals,
+        spread_across_days: true,
       });
       if (!result.planning) return;
       setMessages((items) =>
@@ -548,16 +618,17 @@ function AuthenticatedChat({
     scope === "private" ? PRIVATE_SUGGESTIONS : DEMO_SUGGESTIONS;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-2.5 lg:gap-4">
       <ChatDocuments
         scope={scope}
         onScopeChange={setScope}
         documents={documents}
         onUploaded={() => setDocsTick((count) => count + 1)}
         onSessionExpired={onSessionExpired}
+        timeZone={timeZone}
         disabled={pending}
       />
-      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+      <p className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
         <Target aria-hidden className="size-3.5 shrink-0" />
         {goals.length > 0
           ? `${goals.length} ${goals.length === 1 ? "meta conectada" : "metas conectadas"} para planejamento`
@@ -583,7 +654,7 @@ function AuthenticatedChat({
         role="log"
         aria-live="polite"
         aria-label="Mensagens do chat"
-        className="flex max-h-[55dvh] min-h-48 flex-col gap-5 overflow-y-auto rounded-lg border bg-muted/30 p-3 lg:max-h-[58dvh]"
+        className="flex min-h-32 flex-1 flex-col gap-4 overflow-y-auto rounded-lg border bg-muted/30 p-3 lg:max-h-[58dvh] lg:min-h-48 lg:gap-5"
       >
         {!historyLoading && messages.length === 0 && !historyError && (
           <div className="m-auto flex flex-col items-center gap-2 py-7 text-center">
@@ -681,11 +752,11 @@ function AuthenticatedChat({
           ))}
         </div>
       )}
-      <form onSubmit={submit} className="space-y-2">
-        <label htmlFor="vezo-chat-input" className="text-sm font-medium">
+      <form onSubmit={submit} className="shrink-0 space-y-1.5 lg:space-y-2">
+        <label htmlFor="vezo-chat-input" className="sr-only text-sm font-medium sm:not-sr-only">
           Sua pergunta
         </label>
-        <div className="flex items-end gap-2 rounded-lg border bg-card p-2">
+        <div className="flex items-end gap-2 rounded-lg border bg-card p-1.5 sm:p-2">
           <textarea
             id="vezo-chat-input"
             value={question}
@@ -697,9 +768,13 @@ function AuthenticatedChat({
             rows={2}
             maxLength={MAX_QUESTION_LENGTH}
             disabled={pending}
-            placeholder="Pergunte ao Vezo…"
+            placeholder={
+              scope === "private"
+                ? "Pergunte sobre seus documentos ou peça para alterar a agenda…"
+                : "Pergunte ao Vezo…"
+            }
             aria-describedby="vezo-chat-hint"
-            className="min-h-16 min-w-0 flex-1 resize-y bg-transparent p-2 text-base outline-none placeholder:text-muted-foreground"
+            className="min-h-11 min-w-0 flex-1 resize-y bg-transparent p-1.5 text-base outline-none placeholder:text-muted-foreground sm:min-h-16 sm:p-2"
           />
           <Button
             type="submit"
@@ -710,7 +785,7 @@ function AuthenticatedChat({
             <ArrowUp aria-hidden />
           </Button>
         </div>
-        <p id="vezo-chat-hint" className="text-xs text-muted-foreground">
+        <p id="vezo-chat-hint" className="hidden text-xs text-muted-foreground sm:block">
           Enter para enviar · Shift+Enter para nova linha · {question.length}/
           {MAX_QUESTION_LENGTH} caracteres (mínimo 5)
         </p>
@@ -728,13 +803,13 @@ export function ChatPanel({ className }: { className?: string }) {
   return (
     <section
       aria-labelledby="chat-titulo"
-      className={cn("flex min-w-0 flex-col gap-4", className)}
+      className={cn("flex min-w-0 flex-col gap-2.5 lg:gap-4", className)}
     >
-      <header className="flex flex-col gap-1">
-        <h2 id="chat-titulo" className="text-xl font-semibold">
+      <header className="flex shrink-0 flex-col gap-0.5 lg:gap-1">
+        <h2 id="chat-titulo" className="text-lg font-semibold sm:text-xl">
           Assistente Vezo
         </h2>
-        <p className="text-sm text-muted-foreground">
+        <p className="text-xs text-muted-foreground sm:text-sm">
           Respostas com fontes citadas. Nenhuma mudança na agenda sem sua confirmação.
         </p>
       </header>

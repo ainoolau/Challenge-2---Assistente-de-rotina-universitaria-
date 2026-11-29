@@ -1,0 +1,311 @@
+"""Espelho automático da Agenda (SQLite) no Qdrant privado (vezo_user_private).
+
+Mantém um documento virtual `minha_agenda_vezo.txt` por sessão na coleção privada,
+permitindo que buscas RAG em `Meus Documentos` cruzem compromissos/metas cadastrados
+na Agenda com PDFs, imagens (OCR) e áudios (Whisper) enviados pelo estudante.
+
+Invariantes garantidas:
+- Nunca escreve na coleção institucional (`rotina_estudante_multimodal`).
+- Remove pontos antigos quando a agenda fica vazia ou muda (zero dados fantasma).
+- Cache por fingerprint `(conteúdo + data civil)` evita reindexação redundante.
+- Fecha o cliente Qdrant em bloco `finally` antes de abrir o retriever (evita lock local).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import tempfile
+import threading
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from src.core.schemas import StudyGoal
+
+from .schemas import ScheduleItemResponse, SessionPreferences
+
+SCHEDULE_MIRROR_SOURCE = "minha_agenda_vezo.txt"
+PRIVATE_COLLECTION = "vezo_user_private"
+
+_WEEKDAY_PT = (
+    "Segunda-feira",
+    "Terça-feira",
+    "Quarta-feira",
+    "Quinta-feira",
+    "Sexta-feira",
+    "Sábado",
+    "Domingo",
+)
+
+_KIND_PT = {
+    "class": "Aula",
+    "work": "Trabalho",
+    "commute": "Deslocamento",
+    "study": "Estudo",
+    "sleep": "Sono",
+    "other": "Outro",
+}
+
+_MODALITY_PT = {
+    "presencial": "Presencial",
+    "remoto": "Remoto",
+    "hibrido": "Híbrido",
+}
+
+_PRIORITY_PT = {
+    1: "muito baixa",
+    2: "baixa",
+    3: "média",
+    4: "alta",
+    5: "crítica",
+}
+
+
+def format_weekday_pt(dt: datetime) -> str:
+    return _WEEKDAY_PT[dt.weekday()]
+
+
+def build_schedule_mirror_markdown(
+    *,
+    items: Sequence[ScheduleItemResponse],
+    goals: Sequence[StudyGoal],
+    preferences: SessionPreferences,
+    now: datetime,
+) -> str:
+    """Serializa a rotina atual da sessão em Markdown compacto para o chunker estrutural.
+
+    Prioriza compromissos de hoje e dos próximos dias agrupados por atividade, mantendo
+    cada bloco dentro do orçamento de tokens do MiniLM para que a agenda e outros
+    documentos (áudios, imagens, PDFs) coexistam no Top-3 sem fragmentação.
+    """
+    tz = ZoneInfo(preferences.timezone)
+    local_now = now.astimezone(tz)
+    today_date = local_now.date()
+    weekday = format_weekday_pt(local_now)
+    date_br = local_now.strftime("%d/%m/%Y")
+
+    sections: list[str] = [
+        "# Minha Agenda e Rotina no Vezo",
+        (
+            f"- Hoje: {weekday}, {date_br} ({preferences.timezone}). "
+            f"Sono protegido: {preferences.sleep_start.strftime('%H:%M')} às "
+            f"{preferences.sleep_end.strftime('%H:%M')}."
+        ),
+    ]
+
+    sorted_items = sorted(items, key=lambda item: (item.start, item.end, item.label))
+    upcoming = [
+        item for item in sorted_items if item.end.astimezone(tz).date() >= today_date
+    ]
+    active_items = upcoming if upcoming else sorted_items
+
+    if active_items:
+        grouped: dict[
+            tuple[str, str, str, bool, int, int], list[ScheduleItemResponse]
+        ] = {}
+        for item in active_items:
+            key = (
+                item.label,
+                item.kind,
+                item.modality,
+                item.fixed,
+                item.buffer_before_minutes,
+                item.buffer_after_minutes,
+            )
+            grouped.setdefault(key, []).append(item)
+
+        sections.append("")
+        sections.append(
+            f"## Próximos Compromissos da Agenda (a partir de {weekday}, {date_br})"
+        )
+        for (
+            label,
+            kind,
+            modality,
+            fixed,
+            buf_before,
+            buf_after,
+        ), group_items in grouped.items():
+            kind_label = _KIND_PT.get(kind, kind)
+            mod_label = _MODALITY_PT.get(modality, modality)
+            fix_label = "Fixo" if fixed else "Flexível"
+            buf_parts: list[str] = []
+            if buf_before > 0:
+                buf_parts.append(f"ida {buf_before} min")
+            if buf_after > 0:
+                buf_parts.append(f"volta {buf_after} min")
+            buf_note = f", deslocamento {' / '.join(buf_parts)}" if buf_parts else ""
+            slots_str = "; ".join(
+                (
+                    f"{format_weekday_pt(it.start.astimezone(tz))} "
+                    f"{it.start.astimezone(tz).strftime('%d/%m/%Y')} "
+                    f"{it.start.astimezone(tz).strftime('%H:%M')}–"
+                    f"{it.end.astimezone(tz).strftime('%H:%M')}"
+                )
+                for it in group_items
+            )
+            sections.append(
+                f"- {label} ({kind_label}, {mod_label}, {fix_label}{buf_note}): {slots_str}."
+            )
+    else:
+        sections.append("")
+        sections.append("## Compromissos da Agenda")
+        sections.append("- Nenhum compromisso cadastrado na agenda até o momento.")
+
+    sorted_goals = sorted(goals, key=lambda g: (g.deadline, -g.priority, g.goal_id))
+    if sorted_goals:
+        sections.append("")
+        sections.append("## Metas e Demandas de Estudo")
+        for goal in sorted_goals:
+            local_deadline = goal.deadline.astimezone(tz)
+            prio = _PRIORITY_PT.get(goal.priority, str(goal.priority))
+            hours = goal.duration_minutes / 60
+            dur_str = (
+                f"{int(hours)}h ({goal.duration_minutes} min)"
+                if goal.duration_minutes % 60 == 0
+                else f"{goal.duration_minutes} min"
+            )
+            sections.append(
+                f"- Meta '{goal.title}': duração {dur_str}, prioridade {prio}, "
+                f"prazo {format_weekday_pt(local_deadline)} {local_deadline.strftime('%d/%m/%Y %H:%M')}."
+            )
+
+    return "\n".join(sections).strip() + "\n"
+
+
+def delete_schedule_mirror_from_qdrant(
+    client: Any,
+    session_id: str,
+    *,
+    collection_name: str = PRIVATE_COLLECTION,
+) -> int:
+    """Remove pontos do espelho da agenda da sessão no Qdrant (retorna total removido)."""
+    from qdrant_client import models
+
+    if not client.collection_exists(collection_name):
+        return 0
+
+    scroll_filter = models.Filter(
+        must=[
+            models.FieldCondition(
+                key="user_id", match=models.MatchValue(value=session_id)
+            ),
+            models.FieldCondition(
+                key="source", match=models.MatchValue(value=SCHEDULE_MIRROR_SOURCE)
+            ),
+        ]
+    )
+    point_ids: list[int | str | UUID] = []
+    offset = None
+    while True:
+        points, offset = client.scroll(
+            collection_name=collection_name,
+            scroll_filter=scroll_filter,
+            limit=256,
+            offset=offset,
+            with_payload=False,
+            with_vectors=False,
+        )
+        point_ids.extend(str(p.id) for p in points)
+        if offset is None:
+            break
+
+    if point_ids:
+        client.delete(
+            collection_name=collection_name,
+            points_selector=models.PointIdsList(points=point_ids),
+            wait=True,
+        )
+    return len(point_ids)
+
+
+class ScheduleMirrorSyncer:
+    """Sincroniza o espelho `minha_agenda_vezo.txt` por sessão sob demanda com cache seguro."""
+
+    def __init__(
+        self,
+        *,
+        client_factory: Callable[..., Any] | None = None,
+        embedder_factory: Callable[[], Any] | None = None,
+        collection_name: str = PRIVATE_COLLECTION,
+    ) -> None:
+        self._client_factory = client_factory
+        self._embedder_factory = embedder_factory
+        self._collection_name = collection_name
+        self._fingerprints: dict[str, str] = {}
+        self._lock = threading.Lock()
+
+    def invalidate(self, session_id: str) -> None:
+        with self._lock:
+            self._fingerprints.pop(session_id, None)
+
+    def sync(
+        self,
+        *,
+        session_id: str,
+        items: Sequence[ScheduleItemResponse],
+        goals: Sequence[StudyGoal],
+        preferences: SessionPreferences,
+        now: datetime,
+    ) -> bool:
+        """Sincroniza se houver mudança real. Retorna True se gravou/limpou no Qdrant."""
+        has_content = bool(items or goals)
+        if not has_content:
+            fingerprint = "EMPTY"
+            markdown = ""
+        else:
+            markdown = build_schedule_mirror_markdown(
+                items=items, goals=goals, preferences=preferences, now=now
+            )
+            fingerprint = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
+
+        with self._lock:
+            if self._fingerprints.get(session_id) == fingerprint:
+                return False
+
+        from src.data_pipeline.ingestion import ingest_files
+        from src.data_pipeline.retrieval import get_client, load_embedder
+
+        get_cli = self._client_factory or get_client
+        get_emb = self._embedder_factory or load_embedder
+
+        try:
+            client = get_cli(create_if_missing=has_content)
+        except FileNotFoundError:
+            if not has_content:
+                with self._lock:
+                    self._fingerprints[session_id] = fingerprint
+                return False
+            raise
+        try:
+            if not has_content:
+                delete_schedule_mirror_from_qdrant(
+                    client, session_id, collection_name=self._collection_name
+                )
+            else:
+                embedder = get_emb()
+                with tempfile.TemporaryDirectory() as tmp_dir:
+                    mirror_path = Path(tmp_dir) / SCHEDULE_MIRROR_SOURCE
+                    mirror_path.write_text(markdown, encoding="utf-8")
+                    summary = ingest_files(
+                        [mirror_path],
+                        collection_name=self._collection_name,
+                        user_id=session_id,
+                        corpus_scope="private",
+                        target_collection_scope="private",
+                        client=client,
+                        embedder=embedder,
+                    )
+                    if summary.failed_files:
+                        raise RuntimeError(
+                            "Falha ao sincronizar espelho da agenda no Qdrant."
+                        )
+        finally:
+            client.close()
+
+        with self._lock:
+            self._fingerprints[session_id] = fingerprint
+        return True

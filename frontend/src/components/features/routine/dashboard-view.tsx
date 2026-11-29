@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { ChatPanel } from "@/components/features/chat/chat-panel";
 import { useSession } from "@/components/providers/session-provider";
@@ -37,6 +37,7 @@ import type {
   ScheduleItemResponse,
   ScheduleListResponse,
   ScheduleProposalResponse,
+  ScheduleSlot,
   StudyGoal,
 } from "@/types/api";
 
@@ -51,7 +52,7 @@ import {
   buildHorizonForWeek,
   buildPlanningHorizon,
   classifyConflictError,
-  durationMinutes,
+  computeOccupiedMinutes,
   extractProposedBlocks,
   filterUpcomingFreeWindows,
   formatDayHeader,
@@ -66,6 +67,7 @@ import {
 } from "./schedule-utils";
 import {
   FreeWindowCard,
+  ProposedDisruptionCard,
   ProposedSlotCard,
   ProtectedSleepCard,
   ScheduleSlotCard,
@@ -91,12 +93,14 @@ type BannerFeedback = {
 
 type DayTimelineEntry =
   | { kind: "item"; startMs: number; key: string; item: ScheduleItemResponse }
+  | { kind: "disruption"; startMs: number; key: string; slot: ScheduleSlot }
   | { kind: "proposed"; startMs: number; key: string; block: ProposedBlock }
   | { kind: "free"; startMs: number; key: string; window: Interval };
 
 function buildDayTimeline(
   dayKey: string,
   items: ScheduleItemResponse[],
+  disruptions: ScheduleSlot[],
   proposed: ProposedBlock[],
   free: Interval[],
   showFree: boolean,
@@ -107,6 +111,12 @@ function buildDayTimeline(
       startMs: new Date(item.start).getTime(),
       key: `item-${item.item_id}`,
       item,
+    })),
+    ...disruptions.map((slot, idx) => ({
+      kind: "disruption" as const,
+      startMs: new Date(slot.start).getTime(),
+      key: `disrupt-${dayKey}-${idx}`,
+      slot,
     })),
     ...proposed.map((block, idx) => ({
       kind: "proposed" as const,
@@ -130,9 +140,20 @@ function buildDayTimeline(
 /**
  * Dashboard de Rotina (TASK-F1-05 / #48).
  * Desktop (>= 1024px): Rotina (~62%) + Chat (~38%) lado a lado.
+ * Sem sessão: exibe card único centralizado de boas-vindas (sem duplicação).
  * Mobile (< 1024px): apenas a Rotina; o chat fica na aba "Assistente".
  */
 export function DashboardView() {
+  const { state } = useSession();
+
+  if (state.status === "anonymous") {
+    return (
+      <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center px-4 py-8 lg:py-12">
+        <RoutinePanel />
+      </div>
+    );
+  }
+
   return (
     <div className="grid flex-1 grid-cols-1 gap-6 px-3.5 py-5 sm:px-4 sm:py-6 lg:grid-cols-[minmax(0,1fr)_minmax(22rem,38%)] lg:gap-0 lg:p-0">
       <RoutinePanel />
@@ -206,6 +227,7 @@ function AuthenticatedRoutine({
 
   const [viewMode, setViewMode] = useState<RoutineViewMode>("semana");
   const [selectedDateKey, setSelectedDateKey] = useState<string | null>(null);
+  const autoFocusedWeekRef = useRef(false);
   const anchorDateKey = selectedDateKey ?? todayKey;
 
   const [showFreeWindows, setShowFreeWindows] = useState(true);
@@ -226,6 +248,7 @@ function AuthenticatedRoutine({
     "confirm" | "reject" | "recalculate" | null
   >(null);
   const [proposalError, setProposalError] = useState<ApiError | null>(null);
+  const [excludedStudyDates, setExcludedStudyDates] = useState<string[]>([]);
 
   // Modais e feedback
   const [itemDialogOpen, setItemDialogOpen] = useState(false);
@@ -286,6 +309,27 @@ function AuthenticatedRoutine({
         setSchedule(data);
         setScheduleError(null);
         setLoadingSchedule(false);
+
+        // UX-01: ao abrir no fim da semana (ex.: domingo pós-onboarding) sem compromissos
+        // restantes na semana atual, avança automaticamente para a próxima semana com eventos.
+        if (!autoFocusedWeekRef.current && selectedDateKey === null && viewMode === "semana") {
+          autoFocusedWeekRef.current = true;
+          const tz = data.preferences.timezone ?? sessionTimezone;
+          const currentWeek = getWeekKeys(todayKey);
+          const weekEndKey = currentWeek[6] ?? todayKey;
+          const itemKeys = data.items.map((item) => isoToDateKey(item.start, tz));
+          const hasRemainingThisWeek = itemKeys.some(
+            (k) => k >= todayKey && k <= weekEndKey,
+          );
+          if (!hasRemainingThisWeek) {
+            const nextUpcoming = itemKeys
+              .filter((k) => k > weekEndKey)
+              .sort()[0];
+            if (nextUpcoming) {
+              setSelectedDateKey(nextUpcoming);
+            }
+          }
+        }
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
@@ -302,7 +346,16 @@ function AuthenticatedRoutine({
       });
 
     return () => controller.abort();
-  }, [activeHorizon.start, activeHorizon.end, reloadTick, onSessionExpired]);
+  }, [
+    activeHorizon.start,
+    activeHorizon.end,
+    reloadTick,
+    onSessionExpired,
+    selectedDateKey,
+    sessionTimezone,
+    todayKey,
+    viewMode,
+  ]);
 
   const triggerReload = useCallback(() => {
     setLoadingSchedule(true);
@@ -320,20 +373,38 @@ function AuthenticatedRoutine({
     [goals],
   );
 
-  const proposedBlocks = useMemo(
+  // BUG-05: em rebalanceamento, exibe apenas blocos novos ou movidos como "Proposta"
+  // (blocos mantidos sem alteração já aparecem como "Confirmado" na grade).
+  const proposedBlocks = useMemo<ProposedBlock[]>(() => {
+    if (!pendingProposal) return [];
+    if (pendingProposal.rebalance) {
+      const movedAsBlocks: ProposedBlock[] = pendingProposal.rebalance.diff.moved.map((m) => ({
+        goal_id: m.goal_id,
+        title: m.title,
+        start: m.new_start,
+        end: m.new_end,
+      }));
+      return [...pendingProposal.rebalance.diff.added, ...movedAsBlocks];
+    }
+    return extractProposedBlocks(pendingProposal.planning?.proposed_blocks, undefined);
+  }, [pendingProposal]);
+
+  const pendingDisruptions = useMemo<ScheduleSlot[]>(
     () =>
-      pendingProposal
-        ? extractProposedBlocks(
-            pendingProposal.planning?.proposed_blocks,
-            pendingProposal.rebalance?.proposed_blocks,
-          )
+      pendingProposal && lastRequest?.type === "reallocate"
+        ? (lastRequest.payload.disruptions ?? [])
         : [],
-    [pendingProposal],
+    [pendingProposal, lastRequest],
   );
 
   const itemsByDay = useMemo(
     () => groupByDateKey(schedule?.items ?? [], timeZone),
     [schedule?.items, timeZone],
+  );
+
+  const disruptionsByDay = useMemo(
+    () => groupByDateKey(pendingDisruptions, timeZone),
+    [pendingDisruptions, timeZone],
   );
 
   const proposedByDay = useMemo(
@@ -424,6 +495,8 @@ function AuthenticatedRoutine({
     const request: OptimizeScheduleRequest = {
       horizon: freshWindow.horizon,
       study_goals: goals,
+      excluded_dates: excludedStudyDates,
+      spread_across_days: true,
     };
 
     try {
@@ -499,21 +572,49 @@ function AuthenticatedRoutine({
     }
   }
 
+  function handleToggleExcludedDate(dateKey: string) {
+    setExcludedStudyDates((prev) =>
+      prev.includes(dateKey) ? prev.filter((d) => d !== dateKey) : [...prev, dateKey],
+    );
+  }
+
   async function handleRecalculateProposal() {
     if (!lastRequest) return;
     setProposalBusy("recalculate");
     setProposalError(null);
 
     try {
-      const next =
+      if (pendingProposal) {
+        try {
+          await api.schedule.rejectProposal(pendingProposal.proposal_id);
+        } catch {
+          // Proposta anterior já resolvida ou expirada; segue gerando nova.
+        }
+      }
+      const nextRequest: LastProposalRequest =
         lastRequest.type === "optimize"
-          ? await api.schedule.optimize(lastRequest.payload)
-          : await api.schedule.reallocate(lastRequest.payload);
+          ? {
+              type: "optimize",
+              payload: {
+                ...lastRequest.payload,
+                excluded_dates: excludedStudyDates,
+                spread_across_days: true,
+              },
+            }
+          : lastRequest;
+      const next =
+        nextRequest.type === "optimize"
+          ? await api.schedule.optimize(nextRequest.payload)
+          : await api.schedule.reallocate(nextRequest.payload);
+      setLastRequest(nextRequest);
       setPendingProposal(next);
       setFeedback({
         variant: "warning",
         title: "Nova proposta calculada",
-        description: "Revise os novos blocos tracejados antes de confirmar.",
+        description:
+          excludedStudyDates.length > 0
+            ? "Os dias desmarcados foram evitados. Revise os novos blocos antes de confirmar."
+            : "Revise os novos blocos tracejados antes de confirmar.",
       });
     } catch (err) {
       setProposalError(
@@ -686,6 +787,9 @@ function AuthenticatedRoutine({
           onConfirm={() => void handleConfirmProposal()}
           onReject={() => void handleRejectProposal()}
           onRecalculate={lastRequest ? () => void handleRecalculateProposal() : undefined}
+          weekKeys={weekKeys}
+          excludedDates={excludedStudyDates}
+          onToggleExcludedDate={handleToggleExcludedDate}
         />
       ) : null}
 
@@ -698,10 +802,14 @@ function AuthenticatedRoutine({
         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
           <TabsList
             aria-label="Período da agenda"
-            className="grid w-full grid-cols-3 sm:inline-flex sm:w-fit"
+            className="grid h-auto w-full grid-cols-3 sm:inline-flex sm:w-fit"
           >
             {VIEWS.map((view) => (
-              <TabsTrigger key={view.value} value={view.value} className="px-3 sm:px-4">
+              <TabsTrigger
+                key={view.value}
+                value={view.value}
+                className="min-h-11 px-3 sm:min-h-9 sm:px-4"
+              >
                 {view.label}
               </TabsTrigger>
             ))}
@@ -719,7 +827,7 @@ function AuthenticatedRoutine({
               <ChevronLeft aria-hidden />
             </Button>
 
-            <span className="min-w-0 flex-1 truncate text-center text-sm font-medium capitalize text-foreground sm:hidden">
+            <span className="min-w-0 flex-1 truncate text-center text-sm font-medium text-foreground sm:hidden">
               {viewMode === "semana"
                 ? `Semana ${weekRangeLabel}`
                 : viewMode === "mes"
@@ -763,7 +871,7 @@ function AuthenticatedRoutine({
           </Button>
 
           {viewMode !== "mes" ? (
-            <span className="hidden font-medium capitalize text-foreground sm:inline">
+            <span className="hidden font-medium text-foreground sm:inline">
               {viewMode === "semana"
                 ? `Semana ${weekRangeLabel}`
                 : formatDayHeader(anchorDateKey).fullLabel}
@@ -897,12 +1005,10 @@ function AuthenticatedRoutine({
             {visibleWeekKeys.map((dayKey) => {
               const header = formatDayHeader(dayKey);
               const dayItems = itemsByDay[dayKey] ?? [];
+              const dayDisruptions = disruptionsByDay[dayKey] ?? [];
               const dayProposed = proposedByDay[dayKey] ?? [];
               const dayFree = freeWindowsByDay[dayKey] ?? [];
-              const totalMins = dayItems.reduce(
-                (acc, item) => acc + durationMinutes(item.start, item.end),
-                0,
-              );
+              const totalMins = computeOccupiedMinutes(dayItems);
               const load = getDayLoad(totalMins);
               const isToday = dayKey === todayKey;
               const isPastDay = dayKey < todayKey;
@@ -919,7 +1025,7 @@ function AuthenticatedRoutine({
                   <CardHeader className="pb-2">
                     <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-1.5">
-                        <CardTitle className="truncate text-sm font-semibold capitalize">
+                        <CardTitle className="truncate text-sm font-semibold">
                           {header.weekdayShort} ·{" "}
                           <span className="font-mono">{header.dayMonth}</span>
                         </CardTitle>
@@ -947,6 +1053,7 @@ function AuthenticatedRoutine({
                       const timeline = buildDayTimeline(
                         dayKey,
                         dayItems,
+                        dayDisruptions,
                         dayProposed,
                         dayFree,
                         showFreeWindows,
@@ -967,6 +1074,15 @@ function AuthenticatedRoutine({
                               timeZone={timeZone}
                               hasConflict={itemHasConflict(entry.item, conflicts)}
                               onSelect={openEditDialog}
+                            />
+                          );
+                        }
+                        if (entry.kind === "disruption") {
+                          return (
+                            <ProposedDisruptionCard
+                              key={entry.key}
+                              slot={entry.slot}
+                              timeZone={timeZone}
                             />
                           );
                         }
@@ -1004,19 +1120,17 @@ function AuthenticatedRoutine({
         <TabsContent value="hoje" className="flex min-w-0 flex-col gap-3">
           {(() => {
             const dayItems = itemsByDay[anchorDateKey] ?? [];
+            const dayDisruptions = disruptionsByDay[anchorDateKey] ?? [];
             const dayProposed = proposedByDay[anchorDateKey] ?? [];
             const dayFree = freeWindowsByDay[anchorDateKey] ?? [];
-            const totalMins = dayItems.reduce(
-              (acc, item) => acc + durationMinutes(item.start, item.end),
-              0,
-            );
+            const totalMins = computeOccupiedMinutes(dayItems);
             const load = getDayLoad(totalMins);
 
             return (
               <Card className="min-w-0 [--card-spacing:--spacing(3.5)] sm:[--card-spacing:--spacing(4)]">
                 <CardHeader className="pb-3">
                   <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                    <CardTitle className="min-w-0 break-words text-base capitalize">
+                    <CardTitle className="min-w-0 break-words text-base">
                       {formatDayHeader(anchorDateKey).fullLabel}
                     </CardTitle>
                     <Badge variant={load.badgeVariant}>{load.label}</Badge>
@@ -1028,6 +1142,7 @@ function AuthenticatedRoutine({
                     const timeline = buildDayTimeline(
                       anchorDateKey,
                       dayItems,
+                      dayDisruptions,
                       dayProposed,
                       dayFree,
                       showFreeWindows,
@@ -1059,6 +1174,15 @@ function AuthenticatedRoutine({
                             timeZone={timeZone}
                             hasConflict={itemHasConflict(entry.item, conflicts)}
                             onSelect={openEditDialog}
+                          />
+                        );
+                      }
+                      if (entry.kind === "disruption") {
+                        return (
+                          <ProposedDisruptionCard
+                            key={entry.key}
+                            slot={entry.slot}
+                            timeZone={timeZone}
                           />
                         );
                       }
@@ -1096,7 +1220,7 @@ function AuthenticatedRoutine({
           <Card className="min-w-0 [--card-spacing:--spacing(3.5)] sm:[--card-spacing:--spacing(4)]">
             <CardHeader className="pb-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <CardTitle className="text-base capitalize">{monthGrid.monthLabel}</CardTitle>
+                <CardTitle className="text-base">{monthGrid.monthLabel}</CardTitle>
                 <span className="text-xs text-muted-foreground">
                   Toque em um dia para ver os detalhes
                 </span>

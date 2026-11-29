@@ -134,11 +134,12 @@ export function getMonthGridKeys(anchorDateKey: string): {
   }
 
   const labelDate = new Date(Date.UTC(year, month - 1, 15));
-  const monthLabel = new Intl.DateTimeFormat("pt-BR", {
+  const rawMonthLabel = new Intl.DateTimeFormat("pt-BR", {
     month: "long",
     year: "numeric",
     timeZone: "UTC",
   }).format(labelDate);
+  const monthLabel = capitalizeFirst(rawMonthLabel);
 
   return {
     monthLabel,
@@ -275,6 +276,12 @@ export function filterUpcomingFreeWindows(
   return result;
 }
 
+/** Capitaliza apenas a primeira letra sem alterar preposições como "de". */
+export function capitalizeFirst(text: string): string {
+  if (!text) return text;
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 /** Formata data curta para cabeçalhos de coluna (ex.: "Seg · 23/11"). */
 export function formatDayHeader(dateKey: string): {
   weekdayShort: string;
@@ -290,17 +297,17 @@ export function formatDayHeader(dateKey: string): {
   })
     .format(utc)
     .replace(/\.$/, "");
-  const fullLabel = new Intl.DateTimeFormat("pt-BR", {
+  const rawFullLabel = new Intl.DateTimeFormat("pt-BR", {
     weekday: "long",
     day: "numeric",
     month: "short",
     timeZone: "UTC",
   }).format(utc);
   return {
-    weekdayShort,
+    weekdayShort: capitalizeFirst(weekdayShort),
     dayNumber: pad2(d ?? 1),
     dayMonth: `${pad2(d ?? 1)}/${pad2(m ?? 1)}`,
-    fullLabel,
+    fullLabel: capitalizeFirst(rawFullLabel),
   };
 }
 
@@ -314,6 +321,34 @@ export function formatShortDateTime(iso: IsoDateTime, timeZone: string): string 
 export function durationMinutes(start: IsoDateTime, end: IsoDateTime): number {
   const ms = new Date(end).getTime() - new Date(start).getTime();
   return Math.max(0, Math.round(ms / 60000));
+}
+
+/**
+ * Calcula minutos reais ocupados pela UNIÃO dos intervalos (mescla sobreposições).
+ * Evita dupla contagem de compromissos marcados como "Paralelo".
+ */
+export function computeOccupiedMinutes(intervals: readonly Interval[]): number {
+  const ranges = intervals
+    .map((item) => [new Date(item.start).getTime(), new Date(item.end).getTime()] as const)
+    .filter(([s, e]) => !Number.isNaN(s) && !Number.isNaN(e) && e > s)
+    .sort((a, b) => a[0] - b[0]);
+
+  if (ranges.length === 0) return 0;
+
+  let totalMs = 0;
+  let [curStart, curEnd] = ranges[0];
+  for (let i = 1; i < ranges.length; i += 1) {
+    const [nextStart, nextEnd] = ranges[i];
+    if (nextStart <= curEnd) {
+      curEnd = Math.max(curEnd, nextEnd);
+    } else {
+      totalMs += curEnd - curStart;
+      curStart = nextStart;
+      curEnd = nextEnd;
+    }
+  }
+  totalMs += curEnd - curStart;
+  return Math.max(0, Math.round(totalMs / 60000));
 }
 
 export function formatMinutes(totalMinutes: number): string {

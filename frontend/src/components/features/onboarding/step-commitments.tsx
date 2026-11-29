@@ -30,6 +30,7 @@ import {
   commitmentOccurrenceKeys,
   emptyCommitment,
   exampleScenario,
+  formatBuffersLabel,
   formatCommitmentSchedule,
   formatWeekdays,
   hasErrors,
@@ -130,6 +131,19 @@ export function StepCommitments({
                       <span>{KIND_LABEL[commitment.kind]}</span>
                       {commitment.modality !== "presencial" ? (
                         <span>· {MODALITY_LABELS[commitment.modality]}</span>
+                      ) : null}
+                      {commitment.modality !== "remoto" &&
+                      formatBuffersLabel(
+                        commitment.bufferBeforeMinutes,
+                        commitment.bufferAfterMinutes,
+                      ) ? (
+                        <span>
+                          ·{" "}
+                          {formatBuffersLabel(
+                            commitment.bufferBeforeMinutes,
+                            commitment.bufferAfterMinutes,
+                          )}
+                        </span>
                       ) : null}
                       {commitment.allowOverlap ? <span>· Paralelo</span> : null}
                     </span>
@@ -267,6 +281,10 @@ function CommitmentEditor({
     startError: useId(),
     end: useId(),
     endError: useId(),
+    bufferBefore: useId(),
+    bufferBeforeError: useId(),
+    bufferAfter: useId(),
+    bufferAfterError: useId(),
   };
 
   function patch(next: Partial<CommitmentDraft>) {
@@ -448,12 +466,72 @@ function CommitmentEditor({
       <ChoiceGroup
         name={`modality-${initial.id}`}
         legend="Modalidade"
-        description="Compromissos remotos não reservam tempo automático de deslocamento."
+        description={
+          draft.modality === "remoto"
+            ? "Compromissos remotos não reservam tempo de deslocamento."
+            : "Presencial e híbrido permitem informar o tempo de deslocamento de ida e volta."
+        }
         options={MODALITY_OPTIONS.map((value) => ({ value, label: MODALITY_LABELS[value] }))}
         value={draft.modality}
-        onChange={(modality) => patch({ modality })}
+        onChange={(modality) =>
+          patch({
+            modality,
+            ...(modality === "remoto"
+              ? { bufferBeforeMinutes: 0, bufferAfterMinutes: 0 }
+              : {}),
+          })
+        }
         errorId={ids.modalityError}
       />
+
+      {draft.modality !== "remoto" ? (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="flex flex-col gap-2">
+            <Label htmlFor={ids.bufferBefore}>Deslocamento ida / antes (min)</Label>
+            <Input
+              id={ids.bufferBefore}
+              type="number"
+              min={0}
+              max={180}
+              value={draft.bufferBeforeMinutes}
+              onChange={(event) => {
+                const parsed = event.target.value === "" ? 0 : Number(event.target.value);
+                patch({ bufferBeforeMinutes: Number.isNaN(parsed) ? 0 : parsed });
+              }}
+              aria-invalid={errors.bufferBeforeMinutes ? true : undefined}
+              aria-describedby={
+                errors.bufferBeforeMinutes ? ids.bufferBeforeError : undefined
+              }
+              className="font-mono tabular-nums"
+            />
+            <FieldMessage id={ids.bufferBeforeError}>
+              {errors.bufferBeforeMinutes}
+            </FieldMessage>
+          </div>
+          <div className="flex flex-col gap-2">
+            <Label htmlFor={ids.bufferAfter}>Deslocamento volta / depois (min)</Label>
+            <Input
+              id={ids.bufferAfter}
+              type="number"
+              min={0}
+              max={180}
+              value={draft.bufferAfterMinutes}
+              onChange={(event) => {
+                const parsed = event.target.value === "" ? 0 : Number(event.target.value);
+                patch({ bufferAfterMinutes: Number.isNaN(parsed) ? 0 : parsed });
+              }}
+              aria-invalid={errors.bufferAfterMinutes ? true : undefined}
+              aria-describedby={
+                errors.bufferAfterMinutes ? ids.bufferAfterError : undefined
+              }
+              className="font-mono tabular-nums"
+            />
+            <FieldMessage id={ids.bufferAfterError}>
+              {errors.bufferAfterMinutes}
+            </FieldMessage>
+          </div>
+        </div>
+      ) : null}
 
       <label
         htmlFor={ids.overlap}

@@ -354,7 +354,9 @@ function ScheduleItemDialogBody({
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex min-w-0 flex-col gap-1.5">
-              <Label htmlFor={`${formId}-buf-before`}>Tempo livre antes (min)</Label>
+              <Label htmlFor={`${formId}-buf-before`}>
+                Deslocamento ida / antes (min)
+              </Label>
               <Input
                 id={`${formId}-buf-before`}
                 type="number"
@@ -365,7 +367,9 @@ function ScheduleItemDialogBody({
               />
             </div>
             <div className="flex min-w-0 flex-col gap-1.5">
-              <Label htmlFor={`${formId}-buf-after`}>Tempo livre depois (min)</Label>
+              <Label htmlFor={`${formId}-buf-after`}>
+                Deslocamento volta / depois (min)
+              </Label>
               <Input
                 id={`${formId}-buf-after`}
                 type="number"

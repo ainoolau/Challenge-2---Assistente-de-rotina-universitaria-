@@ -1,11 +1,13 @@
 "use client";
 
 import {
+  CalendarPlus,
   FileText,
   Image as ImageIcon,
   Loader2,
   Mic,
   Paperclip,
+  RefreshCw,
   Square,
   X,
 } from "lucide-react";
@@ -16,7 +18,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { api, isApiError } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import type { ChatScope, DocumentItem, DocumentUploadResponse } from "@/types/api";
+import type {
+  ChatScope,
+  DocumentItem,
+  DocumentUploadResponse,
+  ScheduleImportProposalResponse,
+} from "@/types/api";
+
+import { ChatImportProposal } from "./chat-import-proposal";
 
 const ACCEPTED_EXTENSIONS =
   ".pdf,.txt,.docx,.png,.jpg,.jpeg,.ogg,.mp3,.wav,.webm,.m4a";
@@ -69,6 +78,7 @@ interface ChatDocumentsProps {
   documents: DocumentItem[];
   onUploaded: (result: DocumentUploadResponse) => void;
   onSessionExpired: () => void;
+  timeZone?: string;
   disabled?: boolean;
 }
 
@@ -78,10 +88,14 @@ export function ChatDocuments({
   documents,
   onUploaded,
   onSessionExpired,
+  timeZone = "America/Sao_Paulo",
   disabled = false,
 }: ChatDocumentsProps) {
   const [uploading, setUploading] = useState(false);
   const [uploadLabel, setUploadLabel] = useState("Processando arquivo…");
+  const [extractingFile, setExtractingFile] = useState<string | null>(null);
+  const [importProposal, setImportProposal] =
+    useState<ScheduleImportProposalResponse | null>(null);
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [notice, setNotice] = useState<{
@@ -283,7 +297,31 @@ export function ChatDocuments({
     }
   }
 
-  const busy = uploading || recording || disabled;
+  async function handleExtractSchedule(filename: string) {
+    if (busy || extractingFile) return;
+    setExtractingFile(filename);
+    setNotice(null);
+    setImportProposal(null);
+    try {
+      const proposal = await api.documents.extractSchedule(filename);
+      setImportProposal(proposal);
+    } catch (error: unknown) {
+      if (isApiError(error) && error.kind === "unauthorized") {
+        onSessionExpired();
+        return;
+      }
+      setNotice({
+        variant: "destructive",
+        text: isApiError(error)
+          ? error.message
+          : "Não foi possível extrair horários deste documento. Tente novamente.",
+      });
+    } finally {
+      setExtractingFile(null);
+    }
+  }
+
+  const busy = uploading || recording || extractingFile !== null || disabled;
 
   return (
     <div className="space-y-2.5">
@@ -406,35 +444,77 @@ export function ChatDocuments({
       )}
 
       {scope === "private" && (
-        <div className="rounded-lg border bg-muted/30 px-3 py-2 text-xs">
+        <div className="space-y-1.5 rounded-lg border bg-muted/30 px-2.5 py-1.5 text-xs sm:space-y-2 sm:px-3 sm:py-2">
+          <div className="flex items-center gap-1.5 text-muted-foreground">
+            <RefreshCw aria-hidden className="size-3 shrink-0 text-primary" />
+            <span>
+              Agenda sincronizada automaticamente nas buscas deste modo.
+            </span>
+          </div>
           {documents.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-medium text-muted-foreground">
+            <div className="space-y-1.5">
+              <span className="block font-medium text-muted-foreground">
                 Seus arquivos na sessão:
               </span>
-              {documents.map((doc) => {
-                const Icon = docIcon(doc.filename);
-                return (
-                  <Badge
-                    key={doc.filename}
-                    variant="secondary"
-                    className="max-w-full gap-1 truncate"
-                  >
-                    <Icon aria-hidden className="size-3 shrink-0" />
-                    <span className="truncate">{doc.filename}</span>
-                  </Badge>
-                );
-              })}
+              <div className="flex flex-wrap items-center gap-2">
+                {documents.map((doc) => {
+                  const Icon = docIcon(doc.filename);
+                  const isExtracting = extractingFile === doc.filename;
+                  return (
+                    <div
+                      key={doc.filename}
+                      className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-md border bg-card px-2 py-1"
+                    >
+                      <Badge
+                        variant="secondary"
+                        className="max-w-full gap-1 truncate"
+                      >
+                        <Icon aria-hidden className="size-3 shrink-0" />
+                        <span className="truncate">{doc.filename}</span>
+                      </Badge>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => void handleExtractSchedule(doc.filename)}
+                        className="h-7 gap-1 px-2 text-xs"
+                        title={`Extrair horários ou ajustes de ${doc.filename} para a Agenda (com confirmação)`}
+                      >
+                        {isExtracting ? (
+                          <Loader2 aria-hidden className="size-3 animate-spin" />
+                        ) : (
+                          <CalendarPlus aria-hidden className="size-3" />
+                        )}
+                        {isExtracting ? "Extraindo…" : "Extrair para agenda"}
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           ) : (
-            <p className="text-muted-foreground">
+            <p className="hidden text-muted-foreground sm:block">
               Nenhum documento enviado ainda. Use <strong>Enviar arquivo</strong>{" "}
               (PDF, print de grade, TXT, DOCX ou áudio) ou{" "}
               <strong>Gravar áudio</strong> para conversar sobre seus próprios
-              materiais.
+              materiais e extrair horários para a agenda.
             </p>
           )}
         </div>
+      )}
+
+      {scope === "private" && importProposal && (
+        <ChatImportProposal
+          key={
+            importProposal.proposal_id ??
+            `${importProposal.filename}-${importProposal.status}`
+          }
+          proposal={importProposal}
+          timeZone={timeZone}
+          onSessionExpired={onSessionExpired}
+          onDismiss={() => setImportProposal(null)}
+        />
       )}
     </div>
   );
