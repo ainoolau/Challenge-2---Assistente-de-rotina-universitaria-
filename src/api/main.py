@@ -8,7 +8,7 @@ import tempfile
 import urllib.request
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Annotated, Any, cast
 from zoneinfo import ZoneInfo
@@ -27,6 +27,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import ValidationError
 
+from src.agents.llm import StructuredLLM
 from src.agents.schemas import AgentRequest
 from src.core.planning import (
     audit_plan,
@@ -57,6 +58,11 @@ from .dependencies import (
     SessionDep,
     StoreDep,
 )
+from .document_import import (
+    extract_schedule_from_document_text,
+    read_private_document_text,
+)
+from .schedule_sync import SCHEDULE_MIRROR_SOURCE, ScheduleMirrorSyncer
 from .schemas import (
     ChatHistoryMessage,
     ChatQueryRequest,
@@ -69,6 +75,11 @@ from .schemas import (
     PreferencesUpdateRequest,
     ProposalActionResponse,
     ReallocateScheduleRequest,
+    ScheduleImportActionResponse,
+    ScheduleImportExtractRequest,
+    ScheduleImportFromMessageRequest,
+    ScheduleImportOperationResponse,
+    ScheduleImportProposalResponse,
     ScheduleItemCreate,
     ScheduleItemResponse,
     ScheduleItemUpdate,
@@ -240,6 +251,9 @@ def create_app(
     orchestrator_provider: OrchestratorProvider | None = None,
     cors_origins: list[str] | None = None,
     now_provider: Callable[[], datetime] | None = None,
+    schedule_syncer: ScheduleMirrorSyncer | None = None,
+    import_llm_provider: Callable[[], StructuredLLM] | None = None,
+    document_reader: Callable[[str, str], str] | None = None,
 ) -> FastAPI:
     """Cria instância configurável da aplicação FastAPI do Vezo."""
     resolved_db: str | Path = (
@@ -249,6 +263,8 @@ def create_app(
     default_manager = DefaultOrchestratorManager()
     provider = orchestrator_provider or default_manager.get
     clock: Callable[[], datetime] = now_provider or (lambda: datetime.now(UTC))
+    syncer = schedule_syncer or ScheduleMirrorSyncer()
+    explicit_syncer = schedule_syncer is not None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -619,11 +635,26 @@ def create_app(
         effective_horizon = _clamp_horizon_not_before(
             payload.horizon, clock(), prefs.timezone
         )
+        zone = ZoneInfo(prefs.timezone)
+        excluded_slots = [
+            ScheduleSlot(
+                slot_id=f"excl-{day_str}",
+                start=datetime.combine(date.fromisoformat(day_str), time(0, 0), zone),
+                end=datetime.combine(
+                    date.fromisoformat(day_str) + timedelta(days=1), time(0, 0), zone
+                ),
+                label="Dia evitado pelo usuário",
+                kind="other",
+                fixed=True,
+                modality="remoto",
+            )
+            for day_str in payload.excluded_dates
+        ]
         try:
             plan_req = PlanningRequest(
                 timezone=prefs.timezone,
                 horizon=effective_horizon,
-                schedule_slots=_items_to_all_busy_slots(items),
+                schedule_slots=[*_items_to_all_busy_slots(items), *excluded_slots],
                 study_goals=payload.study_goals,
                 sleep_start=prefs.sleep_start,
                 sleep_end=prefs.sleep_end,
@@ -649,7 +680,7 @@ def create_app(
                 detail=_validation_error_detail(exc),
             ) from exc
 
-        proposal = plan(plan_req)
+        proposal = plan(plan_req, spread_across_days=payload.spread_across_days)
         assert proposal is not None
         violations = audit_plan(plan_req, proposal)
         if violations:
@@ -734,6 +765,19 @@ def create_app(
                 detail=_validation_error_detail(exc),
             ) from exc
 
+        for disruption in payload.disruptions:
+            if disruption.kind == "sleep" or _overlaps_protected_sleep(
+                disruption, prefs
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"Imprevisto '{disruption.label}' invade a janela de sono "
+                        f"protegido ({prefs.sleep_start.strftime('%H:%M')}-"
+                        f"{prefs.sleep_end.strftime('%H:%M')})."
+                    ),
+                )
+
         proposal = rebalance(reb_req)
         violations = audit_rebalance(reb_req, proposal)
         if violations:
@@ -780,6 +824,7 @@ def create_app(
 
         blocks_to_apply: list[ProposedBlock]
         replace_bounds: tuple[float, float] | None = None
+        disruptions_to_add: list[ScheduleSlot] | None = None
 
         if record.proposal_type == "reallocate":
             reb_req = RebalanceRequest.model_validate(
@@ -791,11 +836,23 @@ def create_app(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Proposta reprovada na reauditoria de invariantes.",
                 )
+            for disruption in reb_req.disruptions:
+                if disruption.kind == "sleep" or _overlaps_protected_sleep(
+                    disruption, session.preferences
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=(
+                            f"Imprevisto '{disruption.label}' bloqueado: "
+                            "invade o sono protegido da sessão."
+                        ),
+                    )
             blocks_to_apply = reb_prop.proposed_blocks
             replace_bounds = (
                 reb_req.horizon.start.timestamp(),
                 reb_req.horizon.end.timestamp(),
             )
+            disruptions_to_add = list(reb_req.disruptions)
         else:
             plan_req = PlanningRequest.model_validate(
                 record.payload["planning_request"]
@@ -814,11 +871,25 @@ def create_app(
                 proposal_id=proposal_id,
                 blocks=blocks_to_apply,
                 replace_flexible_in_horizon=replace_bounds,
+                disruptions_to_add=disruptions_to_add,
             )
         except (ProposalStateError, VersionConflictError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT, detail=str(exc)
             ) from exc
+
+        if disruptions_to_add:
+            syncer.invalidate(session.session_id)
+            confirm_msg = (
+                f"Imprevisto(s) registrado(s) ({len(disruptions_to_add)}) e "
+                f"{len(blocks_to_apply)} bloco(s) de estudo realocados na agenda "
+                "(sono e fixos preservados)."
+            )
+        else:
+            confirm_msg = (
+                f"Proposta confirmada e aplicada ({len(blocks_to_apply)} blocos "
+                "flexíveis gravados; sono e fixos preservados)."
+            )
 
         return ProposalActionResponse(
             proposal_id=proposal_id,
@@ -826,10 +897,7 @@ def create_app(
             schedule_version=new_version,
             applied_blocks=blocks_to_apply,
             items_count=total_items,
-            message=(
-                f"Proposta confirmada e aplicada ({len(blocks_to_apply)} blocos "
-                "flexíveis gravados; sono e fixos preservados)."
-            ),
+            message=confirm_msg,
         )
 
     @app.post(
@@ -884,6 +952,11 @@ def create_app(
         from src.data_pipeline.retrieval import get_client, load_embedder
 
         filename = Path((file.filename or "").replace("\\", "/")).name
+        if filename.lower() == SCHEDULE_MIRROR_SOURCE:
+            raise HTTPException(
+                status_code=400,
+                detail="Nome de arquivo reservado para o espelho automático da agenda.",
+            )
         if not filename or Path(filename).suffix.lower() not in {
             ".pdf",
             ".txt",
@@ -983,6 +1056,8 @@ def create_app(
                     for point in points:
                         payload = point.payload or {}
                         source = str(payload.get("source", ""))
+                        if not source or source == SCHEDULE_MIRROR_SOURCE:
+                            continue
                         documents[source] = DocumentItem(
                             filename=source, created_at=payload.get("created_at")
                         )
@@ -997,6 +1072,344 @@ def create_app(
             raise HTTPException(
                 status_code=503, detail="Base de documentos indisponível."
             ) from exc
+
+    @app.post(
+        "/documents/extract-schedule",
+        response_model=ScheduleImportProposalResponse,
+        tags=["documents", "planning"],
+    )
+    async def extract_schedule_from_document(
+        payload: ScheduleImportExtractRequest,
+        session: SessionDep,
+        store_dep: StoreDep,
+    ) -> ScheduleImportProposalResponse:
+        from src.data_pipeline.retrieval import get_client
+
+        filename = Path(payload.filename.replace("\\", "/")).name
+        if not filename or filename.lower() == SCHEDULE_MIRROR_SOURCE:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Informe o nome de um documento enviado pelo usuário.",
+            )
+
+        def _load_doc_text() -> str:
+            if document_reader is not None:
+                return document_reader(session.session_id, filename)
+            client = get_client()
+            try:
+                return read_private_document_text(
+                    client, session_id=session.session_id, filename=filename
+                )
+            finally:
+                client.close()
+
+        try:
+            doc_text = await run_in_threadpool(_load_doc_text)
+        except FileNotFoundError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Documento não encontrado em Meus Documentos.",
+            ) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Base de documentos indisponível no momento.",
+            ) from exc
+
+        if not doc_text.strip():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Documento não encontrado ou sem texto extraído nesta sessão.",
+            )
+
+        existing_items = store_dep.list_schedule_items(session.session_id)
+        llm_factory = import_llm_provider or default_manager.get_llm
+        try:
+            llm = await run_in_threadpool(llm_factory)
+            summary, operations, warnings = await run_in_threadpool(
+                extract_schedule_from_document_text,
+                llm,
+                filename=filename,
+                document_text=doc_text,
+                existing_items=existing_items,
+                preferences=session.preferences,
+                now=clock(),
+            )
+        except ServiceUnavailableError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(exc),
+            ) from exc
+        except Exception as exc:
+            raw_msg = str(exc)
+            if "429" in raw_msg:
+                detail = (
+                    "Limite temporário do provedor de IA (HTTP 429). "
+                    "Aguarde alguns segundos e tente novamente; nenhuma agenda foi alterada."
+                )
+            else:
+                detail = (
+                    "Não foi possível extrair compromissos deste documento no momento; "
+                    "nenhuma agenda foi alterada."
+                )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=detail,
+            ) from exc
+
+        if not operations:
+            return ScheduleImportProposalResponse(
+                proposal_id=None,
+                filename=filename,
+                status="empty",
+                base_version=session.schedule_version,
+                summary=summary,
+                operations=[],
+                warnings=warnings,
+                created_at=None,
+            )
+
+        record = store_dep.create_proposal(
+            session_id=session.session_id,
+            proposal_type="document_import",
+            base_version=session.schedule_version,
+            payload={
+                "filename": filename,
+                "summary": summary,
+                "operations": [op.model_dump(mode="json") for op in operations],
+                "warnings": warnings,
+            },
+        )
+        return ScheduleImportProposalResponse(
+            proposal_id=record.proposal_id,
+            filename=filename,
+            status="pending",
+            base_version=record.base_version,
+            summary=summary,
+            operations=operations,
+            warnings=warnings,
+            created_at=record.created_at,
+        )
+
+    @app.post(
+        "/schedule/imports/from-message",
+        response_model=ScheduleImportProposalResponse,
+        tags=["chat", "planning"],
+    )
+    async def extract_schedule_from_chat_message(
+        payload: ScheduleImportFromMessageRequest,
+        session: SessionDep,
+        store_dep: StoreDep,
+    ) -> ScheduleImportProposalResponse:
+        existing_items = store_dep.list_schedule_items(session.session_id)
+        llm_factory = import_llm_provider or default_manager.get_llm
+        source_label = "Mensagem no chat"
+        try:
+            llm = await run_in_threadpool(llm_factory)
+            summary, operations, warnings = await run_in_threadpool(
+                extract_schedule_from_document_text,
+                llm,
+                filename=source_label,
+                document_text=payload.message,
+                existing_items=existing_items,
+                preferences=session.preferences,
+                now=clock(),
+            )
+        except ServiceUnavailableError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(exc),
+            ) from exc
+        except Exception as exc:
+            raw_msg = str(exc)
+            if "429" in raw_msg:
+                detail = (
+                    "Limite temporário do provedor de IA (HTTP 429). "
+                    "Aguarde alguns segundos e tente novamente; nenhuma agenda foi alterada."
+                )
+            else:
+                detail = (
+                    "Não foi possível interpretar a alteração na agenda no momento; "
+                    "nenhuma agenda foi alterada."
+                )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=detail,
+            ) from exc
+
+        store_dep.append_chat_message(
+            session_id=session.session_id,
+            role="user",
+            content=payload.message,
+            metadata={"source": "schedule_command"},
+        )
+
+        if not operations:
+            store_dep.append_chat_message(
+                session_id=session.session_id,
+                role="assistant",
+                content=summary,
+                metadata={"source": "schedule_command", "abstained": False},
+            )
+            return ScheduleImportProposalResponse(
+                proposal_id=None,
+                filename=source_label,
+                status="empty",
+                base_version=session.schedule_version,
+                summary=summary,
+                operations=[],
+                warnings=warnings,
+                created_at=None,
+            )
+
+        record = store_dep.create_proposal(
+            session_id=session.session_id,
+            proposal_type="document_import",
+            base_version=session.schedule_version,
+            payload={
+                "filename": source_label,
+                "summary": summary,
+                "operations": [op.model_dump(mode="json") for op in operations],
+                "warnings": warnings,
+            },
+        )
+        store_dep.append_chat_message(
+            session_id=session.session_id,
+            role="assistant",
+            content=summary,
+            metadata={
+                "source": "schedule_command",
+                "abstained": False,
+                "proposal_id": record.proposal_id,
+            },
+        )
+        return ScheduleImportProposalResponse(
+            proposal_id=record.proposal_id,
+            filename=source_label,
+            status="pending",
+            base_version=record.base_version,
+            summary=summary,
+            operations=operations,
+            warnings=warnings,
+            created_at=record.created_at,
+        )
+
+    @app.post(
+        "/schedule/imports/{proposal_id}/confirm",
+        response_model=ScheduleImportActionResponse,
+        tags=["planning"],
+    )
+    def confirm_import_proposal(
+        proposal_id: str,
+        session: SessionDep,
+        store_dep: StoreDep,
+    ) -> ScheduleImportActionResponse:
+        record = store_dep.get_proposal(session.session_id, proposal_id)
+        if record is None or record.proposal_type != "document_import":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Proposta de importação não encontrada nesta sessão.",
+            )
+        if record.status != "pending":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Proposta já resolvida com status '{record.status}'.",
+            )
+        if session.schedule_version != record.base_version:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "A agenda foi modificada após a extração desta proposta. "
+                    "Extraia novamente antes de confirmar."
+                ),
+            )
+
+        operations = [
+            ScheduleImportOperationResponse.model_validate(raw)
+            for raw in record.payload.get("operations", [])
+        ]
+        for op in operations:
+            if op.action in ("add", "update") and op.item is not None:
+                if op.item.kind == "sleep" or _overlaps_protected_sleep(
+                    op.item, session.preferences
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=(
+                            f"Operação sobre '{op.item.label}' bloqueada: "
+                            "invade o sono protegido da sessão."
+                        ),
+                    )
+
+        try:
+            new_version, added, updated, removed, total_items = (
+                store_dep.confirm_import_proposal(
+                    session_id=session.session_id,
+                    proposal_id=proposal_id,
+                    operations=operations,
+                )
+            )
+        except (ProposalStateError, VersionConflictError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+            ) from exc
+
+        syncer.invalidate(session.session_id)
+        parts: list[str] = []
+        if added:
+            parts.append(f"{added} adicionado(s)")
+        if updated:
+            parts.append(f"{updated} alterado(s)")
+        if removed:
+            parts.append(f"{removed} removido(s)")
+        summary_changes = ", ".join(parts) if parts else "nenhuma alteração aplicada"
+        return ScheduleImportActionResponse(
+            proposal_id=proposal_id,
+            status="confirmed",
+            schedule_version=new_version,
+            added_count=added,
+            updated_count=updated,
+            removed_count=removed,
+            items_count=total_items,
+            message=f"Agenda atualizada após confirmação ({summary_changes}).",
+        )
+
+    @app.post(
+        "/schedule/imports/{proposal_id}/reject",
+        response_model=ScheduleImportActionResponse,
+        tags=["planning"],
+    )
+    def reject_import_proposal(
+        proposal_id: str,
+        session: SessionDep,
+        store_dep: StoreDep,
+    ) -> ScheduleImportActionResponse:
+        record = store_dep.get_proposal(session.session_id, proposal_id)
+        if record is None or record.proposal_type != "document_import":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Proposta de importação não encontrada nesta sessão.",
+            )
+        try:
+            version, total_items = store_dep.reject_proposal(
+                session_id=session.session_id,
+                proposal_id=proposal_id,
+            )
+        except ProposalStateError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+            ) from exc
+
+        return ScheduleImportActionResponse(
+            proposal_id=proposal_id,
+            status="rejected",
+            schedule_version=version,
+            added_count=0,
+            updated_count=0,
+            removed_count=0,
+            items_count=total_items,
+            message="Sugestão de importação descartada; agenda mantida sem alterações.",
+        )
 
     @app.post("/chat/query", response_model=ChatQueryResponse, tags=["chat"])
     async def chat_query(
@@ -1032,6 +1445,33 @@ def create_app(
                 status_code=422,
                 detail=_validation_error_detail(exc),
             ) from exc
+
+        if (
+            payload.scope == "private"
+            and payload.include_session_schedule
+            and (orchestrator_provider is None or explicit_syncer)
+        ):
+            persisted_goals = store_dep.list_study_goals(session.session_id)
+            goals_by_id = {g.goal_id: g for g in persisted_goals}
+            for req_goal in payload.study_goals:
+                goals_by_id[req_goal.goal_id] = req_goal
+            try:
+                await run_in_threadpool(
+                    syncer.sync,
+                    session_id=session.session_id,
+                    items=items,
+                    goals=list(goals_by_id.values()),
+                    preferences=prefs,
+                    now=clock(),
+                )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=(
+                        "Não foi possível sincronizar a agenda com a base documental; "
+                        "nenhuma resposta foi inventada e nenhuma agenda foi alterada."
+                    ),
+                ) from exc
 
         orch_provider: OrchestratorProvider = request.app.state.orchestrator_provider
         try:

@@ -28,8 +28,10 @@ import type { ScheduleProposalResponse, StudyGoal } from "@/types/api";
 import {
   classifyConflictError,
   durationMinutes,
+  formatDayHeader,
   formatMinutes,
   formatShortDateTime,
+  isoToDateKey,
   toLocalTimeHHMM,
 } from "./schedule-utils";
 
@@ -42,6 +44,9 @@ interface ProposalReviewPanelProps {
   onConfirm: () => void;
   onReject: () => void;
   onRecalculate?: () => void;
+  weekKeys?: string[];
+  excludedDates?: string[];
+  onToggleExcludedDate?: (dateKey: string) => void;
 }
 
 export function ProposalReviewPanel({
@@ -53,6 +58,9 @@ export function ProposalReviewPanel({
   onConfirm,
   onReject,
   onRecalculate,
+  weekKeys,
+  excludedDates = [],
+  onToggleExcludedDate,
 }: ProposalReviewPanelProps) {
   const isReallocate = proposal.proposal_type === "reallocate" && proposal.rebalance !== null;
   const rebalance = proposal.rebalance;
@@ -223,34 +231,87 @@ export function ProposalReviewPanel({
             ) : null}
           </div>
         ) : (
-          <div className="flex flex-col gap-2">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Blocos sugeridos ({proposedBlocks.length})
-            </p>
-            {proposedBlocks.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                Nenhum bloco pôde ser encaixado nas janelas livres deste horizonte.
+          <div className="flex flex-col gap-3">
+            {weekKeys && weekKeys.length > 0 && onToggleExcludedDate ? (
+              <div className="flex flex-col gap-2 rounded-lg border bg-muted/40 p-3">
+                <p className="text-xs font-medium text-foreground">
+                  Escolha em quais dias deseja estudar (desmarque os dias que quiser evitar e clique em{" "}
+                  <strong>Gerar nova sugestão</strong>):
+                </p>
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Dias disponíveis para estudo">
+                  {weekKeys.map((dk) => {
+                    const header = formatDayHeader(dk);
+                    const excluded = excludedDates.includes(dk);
+                    return (
+                      <Button
+                        key={dk}
+                        type="button"
+                        size="sm"
+                        variant={excluded ? "outline" : "secondary"}
+                        aria-pressed={!excluded}
+                        disabled={busyAction !== null}
+                        onClick={() => onToggleExcludedDate(dk)}
+                        className={
+                          excluded
+                            ? "h-8 px-2.5 text-xs text-muted-foreground line-through opacity-75"
+                            : "h-8 px-2.5 text-xs font-medium"
+                        }
+                      >
+                        {header.weekdayShort} {header.dayMonth}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            <div className="flex flex-col gap-2">
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Blocos sugeridos ({proposedBlocks.length})
               </p>
-            ) : (
-              <ul className="flex flex-col gap-2">
-                {proposedBlocks.map((block, idx) => (
-                  <li
-                    key={`${block.goal_id}-${idx}`}
-                    className="vezo-slot-study-proposed flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm"
-                  >
-                    <div>
-                      <p className="font-semibold">{block.title}</p>
-                      <p className="font-mono text-xs tabular-nums">
-                        {formatShortDateTime(block.start, timeZone)}–
-                        {toLocalTimeHHMM(block.end, timeZone)} (
-                        {formatMinutes(durationMinutes(block.start, block.end))})
-                      </p>
-                    </div>
-                    <Badge variant="proposal">Proposta</Badge>
-                  </li>
-                ))}
-              </ul>
-            )}
+              {proposedBlocks.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  Nenhum bloco pôde ser encaixado nas janelas livres dos dias selecionados.
+                </p>
+              ) : (
+                <ul className="flex flex-col gap-2">
+                  {proposedBlocks.map((block, idx) => {
+                    const blockDayKey = isoToDateKey(block.start, timeZone);
+                    const isMarkedExcluded = excludedDates.includes(blockDayKey);
+                    return (
+                      <li
+                        key={`${block.goal_id}-${idx}`}
+                        className="vezo-slot-study-proposed flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm"
+                      >
+                        <div>
+                          <p className="font-semibold">{block.title}</p>
+                          <p className="font-mono text-xs tabular-nums">
+                            {formatShortDateTime(block.start, timeZone)}–
+                            {toLocalTimeHHMM(block.end, timeZone)} (
+                            {formatMinutes(durationMinutes(block.start, block.end))})
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {onToggleExcludedDate ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={busyAction !== null}
+                              onClick={() => onToggleExcludedDate(blockDayKey)}
+                              className="h-7 px-2 text-xs"
+                            >
+                              {isMarkedExcluded ? "Dia evitado" : "Evitar este dia"}
+                            </Button>
+                          ) : null}
+                          <Badge variant="proposal">Proposta</Badge>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
           </div>
         )}
 
@@ -321,6 +382,18 @@ export function ProposalReviewPanel({
           <X aria-hidden />
           {busyAction === "reject" ? "Descartando…" : "Descartar"}
         </Button>
+        {!isReallocate && onRecalculate ? (
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={busyAction !== null}
+            onClick={onRecalculate}
+            className="w-full sm:w-auto"
+          >
+            <RefreshCw aria-hidden />
+            {busyAction === "recalculate" ? "Gerando…" : "Gerar nova sugestão"}
+          </Button>
+        ) : null}
         <Button
           type="button"
           disabled={busyAction !== null || isVersionConflict}

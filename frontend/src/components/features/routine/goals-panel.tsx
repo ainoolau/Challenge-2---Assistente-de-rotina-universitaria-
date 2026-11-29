@@ -309,7 +309,7 @@ export function GoalsPanel({
             className="h-auto min-h-11 w-full whitespace-normal py-2 text-center sm:w-auto"
           >
             <Shuffle aria-hidden />
-            Simular imprevisto / Rebalancear
+            Adicionar imprevisto e rebalancear
           </Button>
         </div>
       </CardContent>

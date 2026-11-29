@@ -10,7 +10,7 @@ import pytesseract
 import whisper
 from docx import Document
 from dotenv import load_dotenv
-from PIL import Image
+from PIL import Image, ImageOps
 
 # Carrega as configurações do arquivo .env
 RAIZ = Path(__file__).resolve().parents[2]
@@ -25,8 +25,10 @@ if caminho_tesseract:
 
 def extrair_texto_imagem(caminho_imagem: str) -> str:
     """
-    Extrai o texto de uma imagem usando Tesseract OCR
-    configurado para português e PSM 6.
+    Extrai o texto de uma imagem usando Tesseract OCR em português,
+    com pré-processamento adaptativo (escala de cinza, upscaling e
+    autocontraste) e segmentação automática de layout (--psm 3) para
+    preservar prints com múltiplos cartões/colunas e fontes pequenas.
     """
     caminho = Path(caminho_imagem)
 
@@ -34,9 +36,25 @@ def extrair_texto_imagem(caminho_imagem: str) -> str:
         raise FileNotFoundError(f"Imagem não encontrada: {caminho}")
 
     with Image.open(caminho) as imagem:
-        texto = pytesseract.image_to_string(imagem, lang="por", config="--psm 6")
+        cinza = imagem.convert("L")
+        largura, altura = cinza.size
+        maior_lado = max(largura, altura)
+        escala = 3 if maior_lado < 1400 else (2 if maior_lado < 2000 else 1)
+        if escala > 1:
+            cinza = cinza.resize(
+                (largura * escala, altura * escala),
+                Image.Resampling.LANCZOS,
+            )
+        preparada = ImageOps.autocontrast(cinza)
+        texto = pytesseract.image_to_string(
+            preparada, lang="por", config="--psm 3"
+        ).strip()
+        if not texto:
+            texto = pytesseract.image_to_string(
+                preparada, lang="por", config="--psm 6"
+            ).strip()
 
-    return texto.strip()
+    return texto
 
 
 # TRANSCRIÇÃO DE ÁUDIOS

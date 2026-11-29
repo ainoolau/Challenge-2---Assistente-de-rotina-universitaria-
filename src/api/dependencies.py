@@ -68,9 +68,7 @@ class DefaultOrchestratorManager:
     def __init__(self, pacer: CallPacer | None = None) -> None:
         self._pacer = pacer or CallPacer()
 
-    def get(
-        self, scope: str = "demo", user_id: str | None = None
-    ) -> MultiAgentOrchestrator:
+    def get_llm(self) -> GroqLLM:
         env_path = Path(".env")
         if not os.getenv("GROQ_API_KEY") and env_path.is_file():
             load_api_key(env_path)
@@ -80,6 +78,17 @@ class DefaultOrchestratorManager:
                 "Provedor LLM indisponível (GROQ_API_KEY não configurada). "
                 "Nenhuma resposta foi inventada."
             )
+
+        min_interval = max(0.0, float(os.getenv("VEZO_LLM_MIN_CALL_INTERVAL", "5")))
+        llm = GroqLLM(LLMConfig(min_call_interval=min_interval))
+        if hasattr(llm, "set_pacer"):
+            llm.set_pacer(self._pacer)
+        return llm
+
+    def get(
+        self, scope: str = "demo", user_id: str | None = None
+    ) -> MultiAgentOrchestrator:
+        llm = self.get_llm()
 
         try:
             retriever = QdrantRetriever(
@@ -92,10 +101,6 @@ class DefaultOrchestratorManager:
                 "Nenhuma resposta foi inventada."
             ) from exc
 
-        min_interval = max(0.0, float(os.getenv("VEZO_LLM_MIN_CALL_INTERVAL", "5")))
-        llm = GroqLLM(LLMConfig(min_call_interval=min_interval))
-        if hasattr(llm, "set_pacer"):
-            llm.set_pacer(self._pacer)
         threshold = getattr(retriever, "recommended_threshold", 0.50)
         reranker_tag = (
             getattr(retriever, "reranker_model", "cross-encoder")

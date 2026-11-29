@@ -64,6 +64,10 @@ export interface CommitmentDraft {
   endTime: string;
   modality: ScheduleModality;
   allowOverlap: boolean;
+  /** Deslocamento / margem antes do compromisso em minutos (0 a 180). */
+  bufferBeforeMinutes: number;
+  /** Deslocamento / margem depois do compromisso em minutos (0 a 180). */
+  bufferAfterMinutes: number;
 }
 
 export type StepId = "consent" | "wellbeing" | "commitments" | "review";
@@ -76,9 +80,8 @@ export const STEPS: readonly { id: StepId; title: string; short: string }[] = [
 ] as const;
 
 export const KIND_OPTIONS: readonly { value: CommitmentKind; label: string; hint: string }[] = [
-  { value: "class", label: "Aula", hint: "Disciplinas, laboratórios ou monitorias" },
-  { value: "work", label: "Trabalho", hint: "Emprego, estágio ou plantão" },
-  { value: "commute", label: "Deslocamento", hint: "Trajeto de ônibus, metrô ou carro" },
+  { value: "class", label: "Aula", hint: "Disciplinas, residência, laboratórios ou monitorias" },
+  { value: "work", label: "Trabalho", hint: "Emprego, estágio, tradução ou plantão" },
   { value: "other", label: "Outro compromisso", hint: "Provas, consultas, entregas ou eventos" },
 ] as const;
 
@@ -201,27 +204,17 @@ export function emptyCommitment(
     endTime: "",
     modality: "presencial",
     allowOverlap: false,
+    bufferBeforeMinutes: 0,
+    bufferAfterMinutes: 0,
   };
 }
 
 /**
- * Cenário fictício de multijornada para teste rápido (trabalho + aulas noturnas
- * + deslocamento + um compromisso pontual). Nenhum dado pessoal real.
+ * Cenário fictício de multijornada para teste rápido (estágio com deslocamento,
+ * aulas noturnas e um compromisso pontual). Nenhum dado pessoal real.
  */
 export function exampleScenario(defaultDateKey: string): CommitmentDraft[] {
   return [
-    {
-      id: newCommitmentId(),
-      kind: "commute",
-      label: "Trajeto até o trabalho",
-      frequency: "weekly",
-      weekdays: [0, 2, 4],
-      dateKey: defaultDateKey,
-      startTime: "06:20",
-      endTime: "07:00",
-      modality: "presencial",
-      allowOverlap: false,
-    },
     {
       id: newCommitmentId(),
       kind: "work",
@@ -233,6 +226,8 @@ export function exampleScenario(defaultDateKey: string): CommitmentDraft[] {
       endTime: "13:00",
       modality: "presencial",
       allowOverlap: false,
+      bufferBeforeMinutes: 40,
+      bufferAfterMinutes: 40,
     },
     {
       id: newCommitmentId(),
@@ -245,6 +240,8 @@ export function exampleScenario(defaultDateKey: string): CommitmentDraft[] {
       endTime: "21:30",
       modality: "presencial",
       allowOverlap: false,
+      bufferBeforeMinutes: 30,
+      bufferAfterMinutes: 30,
     },
     {
       id: newCommitmentId(),
@@ -257,6 +254,8 @@ export function exampleScenario(defaultDateKey: string): CommitmentDraft[] {
       endTime: "17:00",
       modality: "presencial",
       allowOverlap: false,
+      bufferBeforeMinutes: 20,
+      bufferAfterMinutes: 20,
     },
   ];
 }
@@ -286,7 +285,14 @@ export function validateWellbeing(
   return errors;
 }
 
-export type CommitmentField = "label" | "weekdays" | "dateKey" | "startTime" | "endTime";
+export type CommitmentField =
+  | "label"
+  | "weekdays"
+  | "dateKey"
+  | "startTime"
+  | "endTime"
+  | "bufferBeforeMinutes"
+  | "bufferAfterMinutes";
 
 export function validateCommitment(draft: CommitmentDraft): FieldErrors<CommitmentField> {
   const errors: FieldErrors<CommitmentField> = {};
@@ -303,6 +309,20 @@ export function validateCommitment(draft: CommitmentDraft): FieldErrors<Commitme
   if (!draft.endTime) errors.endTime = "Informe o horário de término.";
   if (draft.startTime && draft.endTime && draft.endTime <= draft.startTime) {
     errors.endTime = "O término precisa ser depois do início (no mesmo dia).";
+  }
+  if (
+    Number.isNaN(draft.bufferBeforeMinutes) ||
+    draft.bufferBeforeMinutes < 0 ||
+    draft.bufferBeforeMinutes > 180
+  ) {
+    errors.bufferBeforeMinutes = "Informe entre 0 e 180 minutos.";
+  }
+  if (
+    Number.isNaN(draft.bufferAfterMinutes) ||
+    draft.bufferAfterMinutes < 0 ||
+    draft.bufferAfterMinutes > 180
+  ) {
+    errors.bufferAfterMinutes = "Informe entre 0 e 180 minutos.";
   }
   return errors;
 }
@@ -372,7 +392,8 @@ export function expandOccurrences(
   timezone: string,
   now: Date = new Date(),
 ): Occurrence[] {
-  const weekKeys = getWeekKeys(toDateKey(now, timezone));
+  const todayKey = toDateKey(now, timezone);
+  const weekKeys = getWeekKeys(todayKey);
   const occurrences: Occurrence[] = [];
   for (const commitment of commitments) {
     if (commitment.frequency === "once") {
@@ -388,6 +409,10 @@ export function expandOccurrences(
           fixed: true,
           modality: commitment.modality,
           allow_overlap: commitment.allowOverlap,
+          buffer_before_minutes:
+            commitment.modality === "remoto" ? 0 : commitment.bufferBeforeMinutes,
+          buffer_after_minutes:
+            commitment.modality === "remoto" ? 0 : commitment.bufferAfterMinutes,
           start: buildZonedIso(commitment.dateKey, commitment.startTime, timezone),
           end: buildZonedIso(commitment.dateKey, commitment.endTime, timezone),
         },
@@ -396,8 +421,12 @@ export function expandOccurrences(
     }
 
     for (const weekday of [...commitment.weekdays].sort((a, b) => a - b)) {
-      const dateKey = weekKeys[weekday];
-      if (!dateKey) continue;
+      const baseDateKey = weekKeys[weekday];
+      if (!baseDateKey) continue;
+      // Se o dia da semana já passou nesta semana (ex.: hoje é domingo), projeta
+      // automaticamente para a próxima ocorrência nos próximos 7 dias.
+      const dateKey =
+        baseDateKey < todayKey ? addDaysToKey(baseDateKey, 7) : baseDateKey;
       occurrences.push({
         key: occurrenceKey(commitment.id, weekday),
         commitmentId: commitment.id,
@@ -408,6 +437,10 @@ export function expandOccurrences(
           fixed: true,
           modality: commitment.modality,
           allow_overlap: commitment.allowOverlap,
+          buffer_before_minutes:
+            commitment.modality === "remoto" ? 0 : commitment.bufferBeforeMinutes,
+          buffer_after_minutes:
+            commitment.modality === "remoto" ? 0 : commitment.bufferAfterMinutes,
           start: buildZonedIso(dateKey, commitment.startTime, timezone),
           end: buildZonedIso(dateKey, commitment.endTime, timezone),
         },
@@ -439,6 +472,13 @@ export function formatMinutesLabel(minutes: number): string {
   const h = Math.floor(minutes / 60);
   const m = minutes % 60;
   return m === 0 ? `${h}h` : `${h}h${String(m).padStart(2, "0")}`;
+}
+
+export function formatBuffersLabel(before: number, after: number): string | null {
+  const parts: string[] = [];
+  if (before > 0) parts.push(`Ida ${formatMinutesLabel(before)}`);
+  if (after > 0) parts.push(`Volta ${formatMinutesLabel(after)}`);
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 // ---------------------------------------------------------------------------

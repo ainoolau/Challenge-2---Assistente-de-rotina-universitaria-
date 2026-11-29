@@ -185,6 +185,25 @@ def free_windows(
     ]
 
 
+def _pick_block_duration(
+    *, remaining: int, available: int, max_sec: int, goal_min_sec: int
+) -> int | None:
+    """Calcula duração válida (em segundos) de um bloco respeitando min/max sem sobra inválida."""
+    if available < goal_min_sec:
+        return None
+    if remaining <= max_sec and available >= remaining:
+        return remaining
+    if remaining < 2 * goal_min_sec:
+        return remaining if available >= remaining else None
+    candidate = min(max_sec, available, remaining)
+    leftover = remaining - candidate
+    if 0 < leftover < goal_min_sec:
+        candidate = remaining - goal_min_sec
+    if candidate < goal_min_sec:
+        return None
+    return candidate
+
+
 def _allocate_goals_into_windows(
     goals: list[StudyGoal],
     free: list[tuple[float, float]],
@@ -194,6 +213,7 @@ def _allocate_goals_into_windows(
     max_block_minutes: int,
     min_block_minutes: int,
     priority_first: bool = False,
+    spread_across_days: bool = False,
 ) -> tuple[list[ProposedBlock], list[Unallocated]]:
     """Aloca metas em blocos determinísticos respeitando prazo, prioridade, duração e buffers."""
     blocks: list[ProposedBlock] = []
@@ -212,6 +232,72 @@ def _allocate_goals_into_windows(
             else (lambda g: (g.deadline.timestamp(), -g.priority, g.goal_id))
         ),
     )
+
+    if spread_across_days:
+        blocks_per_day: dict[str, int] = defaultdict(int)
+        for goal in ordered_goals:
+            remaining = goal.duration_minutes * 60
+            goal_min_sec = min(min_sec, remaining)
+            deadline_ts = goal.deadline.timestamp()
+
+            while remaining > 0:
+                best_choice: tuple[int, float, int, int, str] | None = None
+                for idx, (left, right) in enumerate(current_free):
+                    available_raw = min(right, deadline_ts) - left
+                    available = max(0, int(available_raw // 60) * 60)
+                    duration = _pick_block_duration(
+                        remaining=remaining,
+                        available=available,
+                        max_sec=max_sec,
+                        goal_min_sec=goal_min_sec,
+                    )
+                    if duration is None:
+                        continue
+                    day_key = (
+                        datetime.fromtimestamp(left, UTC)
+                        .astimezone(zone)
+                        .date()
+                        .isoformat()
+                    )
+                    score = (blocks_per_day[day_key], left, idx, duration, day_key)
+                    if best_choice is None or (score[0], score[1]) < (
+                        best_choice[0],
+                        best_choice[1],
+                    ):
+                        best_choice = score
+
+                if best_choice is None:
+                    break
+
+                _, start_ts, win_idx, duration, day_key = best_choice
+                blocks.append(
+                    ProposedBlock(
+                        goal_id=goal.goal_id,
+                        title=goal.title,
+                        start=datetime.fromtimestamp(start_ts, UTC).astimezone(zone),
+                        end=datetime.fromtimestamp(start_ts + duration, UTC).astimezone(
+                            zone
+                        ),
+                    )
+                )
+                remaining -= duration
+                blocks_per_day[day_key] += 1
+
+                left, right = current_free[win_idx]
+                next_left = start_ts + duration + buffer_sec
+                if next_left < right:
+                    current_free[win_idx] = (next_left, right)
+                else:
+                    current_free.pop(win_idx)
+
+            if remaining > 0:
+                unallocated.append(
+                    Unallocated(goal_id=goal.goal_id, remaining_minutes=remaining // 60)
+                )
+
+        blocks.sort(key=lambda b: (b.start, b.end, b.goal_id))
+        return blocks, unallocated
+
     for goal in ordered_goals:
         remaining = goal.duration_minutes * 60
         goal_min_sec = min(min_sec, remaining)
@@ -228,24 +314,14 @@ def _allocate_goals_into_windows(
             while remaining > 0:
                 available_raw = min(right, deadline_ts) - point
                 available = max(0, int(available_raw // 60) * 60)
-                if available < goal_min_sec:
+                duration = _pick_block_duration(
+                    remaining=remaining,
+                    available=available,
+                    max_sec=max_sec,
+                    goal_min_sec=goal_min_sec,
+                )
+                if duration is None:
                     break
-
-                if remaining <= max_sec and available >= remaining:
-                    duration = remaining
-                elif remaining < 2 * goal_min_sec:
-                    # Não é possível dividir sem gerar bloco abaixo de `min_block_minutes`.
-                    if available < remaining:
-                        break
-                    duration = remaining
-                else:
-                    candidate = min(max_sec, available, remaining)
-                    leftover = remaining - candidate
-                    if 0 < leftover < goal_min_sec:
-                        candidate = remaining - goal_min_sec
-                    if candidate < goal_min_sec:
-                        break
-                    duration = candidate
 
                 blocks.append(
                     ProposedBlock(
@@ -276,7 +352,9 @@ def _allocate_goals_into_windows(
     return blocks, unallocated
 
 
-def plan(request: PlanningContext) -> PlanningProposal | None:
+def plan(
+    request: PlanningContext, *, spread_across_days: bool = False
+) -> PlanningProposal | None:
     """Gera proposta determinística de blocos de estudo sem alterar a agenda."""
     if not request.study_goals:
         return None
@@ -301,6 +379,7 @@ def plan(request: PlanningContext) -> PlanningProposal | None:
         buffer_minutes=global_buffer,
         max_block_minutes=max_block,
         min_block_minutes=min_block,
+        spread_across_days=spread_across_days,
     )
     return PlanningProposal(
         proposed_blocks=blocks,
@@ -637,6 +716,21 @@ def rebalance(request: RebalanceRequest) -> RebalanceProposal:
     if request.disruption_note:
         reasons.append(f"Imprevisto informado: {request.disruption_note}")
 
+    zone = ZoneInfo(request.timezone)
+    weekday_short = ("seg", "ter", "qua", "qui", "sex", "sáb", "dom")
+
+    def _fmt_dt(dt: datetime) -> str:
+        local = dt.astimezone(zone)
+        return f"{weekday_short[local.weekday()]} {local.strftime('%d/%m %H:%M')}"
+
+    def _fmt_range(start_dt: datetime, end_dt: datetime) -> str:
+        local_s = start_dt.astimezone(zone)
+        local_e = end_dt.astimezone(zone)
+        return (
+            f"{weekday_short[local_s.weekday()]} {local_s.strftime('%d/%m')} "
+            f"{local_s.strftime('%H:%M')}–{local_e.strftime('%H:%M')}"
+        )
+
     for gid in sorted(set(disrupted_by_goal) | set(new_by_goal)):
         old_items = disrupted_by_goal.get(gid, [])
         new_items = list(new_by_goal.get(gid, []))
@@ -668,13 +762,13 @@ def rebalance(request: RebalanceRequest) -> RebalanceProposal:
                     )
                 )
                 reasons.append(
-                    f"Bloco '{dest.title}' movido de {old_blk.start.isoformat()} "
-                    f"para {dest.start.isoformat()} ({old_reason})."
+                    f"Bloco '{dest.title}' movido de {_fmt_dt(old_blk.start)} "
+                    f"para {_fmt_dt(dest.start)} ({old_reason})."
                 )
             else:
                 removed.append(old_blk)
                 reasons.append(
-                    f"Bloco '{old_blk.title}' ({old_blk.start.isoformat()}) removido "
+                    f"Bloco '{old_blk.title}' ({_fmt_dt(old_blk.start)}) removido "
                     f"do horário original ({old_reason})."
                 )
 
@@ -682,8 +776,8 @@ def rebalance(request: RebalanceRequest) -> RebalanceProposal:
             if idx not in used_new_indices:
                 added.append(cand)
                 reasons.append(
-                    f"Novo bloco '{cand.title}' sugerido em {cand.start.isoformat()} "
-                    f"a {cand.end.isoformat()}."
+                    f"Novo bloco '{cand.title}' sugerido em "
+                    f"{_fmt_range(cand.start, cand.end)}."
                 )
 
     if kept:

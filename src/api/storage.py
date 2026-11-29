@@ -14,11 +14,12 @@ from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
-from src.core.schemas import ProposedBlock, ScheduleModality, StudyGoal
+from src.core.schemas import ProposedBlock, ScheduleModality, ScheduleSlot, StudyGoal
 
 from .schemas import (
     ChatHistoryMessage,
     CitationItem,
+    ScheduleImportOperationResponse,
     ScheduleItemCreate,
     ScheduleItemResponse,
     SessionCreateRequest,
@@ -588,6 +589,7 @@ class VezoStore:
         proposal_id: str,
         blocks: list[ProposedBlock],
         replace_flexible_in_horizon: tuple[float, float] | None = None,
+        disruptions_to_add: list[ScheduleSlot] | None = None,
     ) -> tuple[int, int]:
         """Aplica blocos confirmados atomicamente validando versão da agenda."""
         now = _now_iso()
@@ -635,6 +637,34 @@ class VezoStore:
                         (session_id, item_id),
                     )
 
+            for disruption in disruptions_to_add or []:
+                if disruption.kind == "sleep":
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO schedule_items (
+                        item_id, session_id, start_iso, end_iso, label, kind,
+                        fixed, modality, allow_overlap, goal_id,
+                        buffer_before_minutes, buffer_after_minutes,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, ?, ?, ?, ?)
+                    """,
+                    (
+                        f"itm-{uuid4().hex[:12]}",
+                        session_id,
+                        disruption.start.isoformat(),
+                        disruption.end.isoformat(),
+                        disruption.label,
+                        disruption.kind,
+                        disruption.modality,
+                        1 if disruption.allow_overlap else 0,
+                        disruption.buffer_before_minutes,
+                        disruption.buffer_after_minutes,
+                        now,
+                        now,
+                    ),
+                )
+
             for block in blocks:
                 conn.execute(
                     """
@@ -671,6 +701,135 @@ class VezoStore:
             ).fetchone()
             total_items = int(count_row["total"]) if count_row else 0
         return new_version, total_items
+
+    def confirm_import_proposal(
+        self,
+        *,
+        session_id: str,
+        proposal_id: str,
+        operations: list[ScheduleImportOperationResponse],
+    ) -> tuple[int, int, int, int, int]:
+        """Aplica atomicamente operações de importação documental (add/update/remove)."""
+        now = _now_iso()
+        added = 0
+        updated = 0
+        removed = 0
+        with self._connect() as conn:
+            sess_row = conn.execute(
+                "SELECT schedule_version FROM sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            prop_row = conn.execute(
+                "SELECT status, base_version, proposal_type FROM proposals WHERE session_id = ? AND proposal_id = ?",
+                (session_id, proposal_id),
+            ).fetchone()
+            if sess_row is None or prop_row is None:
+                raise KeyError("Proposta não encontrada")
+            if prop_row["proposal_type"] != "document_import":
+                raise ProposalStateError(
+                    "Tipo de proposta incompatível com importação."
+                )
+            if prop_row["status"] != "pending":
+                raise ProposalStateError(
+                    f"Proposta já resolvida com status '{prop_row['status']}'."
+                )
+            current_version = int(sess_row["schedule_version"])
+            base_version = int(prop_row["base_version"])
+            if current_version != base_version:
+                raise VersionConflictError(
+                    "Conflito de versão: a agenda foi modificada após a extração "
+                    "desta proposta. Extraia novamente antes de confirmar."
+                )
+
+            for op in operations:
+                if op.action == "add" and op.item is not None:
+                    item = op.item
+                    conn.execute(
+                        """
+                        INSERT INTO schedule_items (
+                            item_id, session_id, start_iso, end_iso, label, kind,
+                            fixed, modality, allow_overlap, goal_id,
+                            buffer_before_minutes, buffer_after_minutes,
+                            created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            f"itm-{uuid4().hex[:12]}",
+                            session_id,
+                            item.start.isoformat(),
+                            item.end.isoformat(),
+                            item.label,
+                            item.kind,
+                            1 if item.fixed else 0,
+                            item.modality,
+                            1 if item.allow_overlap else 0,
+                            item.goal_id,
+                            item.buffer_before_minutes,
+                            item.buffer_after_minutes,
+                            now,
+                            now,
+                        ),
+                    )
+                    added += 1
+                elif (
+                    op.action == "update"
+                    and op.target_item_id is not None
+                    and op.item is not None
+                ):
+                    item = op.item
+                    cur = conn.execute(
+                        """
+                        UPDATE schedule_items
+                        SET start_iso = ?, end_iso = ?, label = ?, kind = ?,
+                            fixed = ?, modality = ?, allow_overlap = ?, goal_id = ?,
+                            buffer_before_minutes = ?, buffer_after_minutes = ?,
+                            updated_at = ?
+                        WHERE session_id = ? AND item_id = ? AND kind != 'sleep'
+                        """,
+                        (
+                            item.start.isoformat(),
+                            item.end.isoformat(),
+                            item.label,
+                            item.kind,
+                            1 if item.fixed else 0,
+                            item.modality,
+                            1 if item.allow_overlap else 0,
+                            item.goal_id,
+                            item.buffer_before_minutes,
+                            item.buffer_after_minutes,
+                            now,
+                            session_id,
+                            op.target_item_id,
+                        ),
+                    )
+                    if cur.rowcount > 0:
+                        updated += 1
+                elif op.action == "remove" and op.target_item_id is not None:
+                    cur = conn.execute(
+                        """
+                        DELETE FROM schedule_items
+                        WHERE session_id = ? AND item_id = ? AND kind != 'sleep'
+                        """,
+                        (session_id, op.target_item_id),
+                    )
+                    if cur.rowcount > 0:
+                        removed += 1
+
+            new_version = current_version + 1
+            conn.execute(
+                "UPDATE proposals SET status = 'confirmed', resolved_at = ? WHERE proposal_id = ?",
+                (now, proposal_id),
+            )
+            conn.execute(
+                "UPDATE sessions SET schedule_version = ?, updated_at = ? WHERE session_id = ?",
+                (new_version, now, session_id),
+            )
+            count_row = conn.execute(
+                "SELECT COUNT(*) AS total FROM schedule_items WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            total_items = int(count_row["total"]) if count_row else 0
+        return new_version, added, updated, removed, total_items
 
     def reject_proposal(self, *, session_id: str, proposal_id: str) -> tuple[int, int]:
         """Marca proposta como rejeitada preservando integralmente a agenda atual."""

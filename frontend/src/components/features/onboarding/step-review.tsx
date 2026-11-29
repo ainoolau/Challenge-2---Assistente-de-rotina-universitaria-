@@ -11,6 +11,7 @@ import { MODALITY_LABELS } from "../routine/schedule-utils";
 import {
   KIND_LABEL,
   commitmentOccurrenceKeys,
+  formatBuffersLabel,
   formatCommitmentSchedule,
   formatMinutesLabel,
   formatTimezoneLabel,
@@ -148,6 +149,19 @@ export function StepReview({
                         <span>{KIND_LABEL[c.kind]}</span>
                         {c.modality !== "presencial" ? (
                           <span>· {MODALITY_LABELS[c.modality]}</span>
+                        ) : null}
+                        {c.modality !== "remoto" &&
+                        formatBuffersLabel(
+                          c.bufferBeforeMinutes,
+                          c.bufferAfterMinutes,
+                        ) ? (
+                          <span>
+                            ·{" "}
+                            {formatBuffersLabel(
+                              c.bufferBeforeMinutes,
+                              c.bufferAfterMinutes,
+                            )}
+                          </span>
                         ) : null}
                         {c.allowOverlap ? <span>· Paralelo</span> : null}
                       </span>

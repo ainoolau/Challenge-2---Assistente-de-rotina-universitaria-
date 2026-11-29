@@ -23,6 +23,7 @@ import type {
   ProposedBlock,
   ScheduleItemKind,
   ScheduleItemResponse,
+  ScheduleSlot,
   SessionPreferences,
 } from "@/types/api";
 
@@ -126,11 +127,55 @@ export function ScheduleSlotCard({
         {item.allow_overlap ? <span>· Paralelo</span> : null}
         {item.buffer_before_minutes > 0 || item.buffer_after_minutes > 0 ? (
           <span>
-            · Intervalo {item.buffer_before_minutes}m / {item.buffer_after_minutes}m
+            ·{" "}
+            {[
+              item.buffer_before_minutes > 0
+                ? `Ida ${formatMinutes(item.buffer_before_minutes)}`
+                : null,
+              item.buffer_after_minutes > 0
+                ? `Volta ${formatMinutes(item.buffer_after_minutes)}`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           </span>
         ) : null}
       </div>
     </button>
+  );
+}
+
+export function ProposedDisruptionCard({
+  slot,
+  timeZone,
+}: {
+  slot: ScheduleSlot;
+  timeZone: string;
+}) {
+  const start = toLocalTimeHHMM(slot.start, timeZone);
+  const end = toLocalTimeHHMM(slot.end, timeZone);
+  const mins = durationMinutes(slot.start, slot.end);
+
+  return (
+    <div
+      className="flex min-w-0 flex-col gap-1.5 rounded-lg border-2 border-dashed border-warning bg-warning-subtle/70 px-3 py-2.5 text-warning-subtle-foreground"
+      aria-label={`Imprevisto pendente: ${slot.label}`}
+    >
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+        <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-xs font-semibold tabular-nums">
+          <AlertTriangle aria-hidden className="size-3.5 shrink-0" />
+          <span>
+            {start} – {end}
+          </span>
+          <span className="font-normal opacity-80">({formatMinutes(mins)})</span>
+        </span>
+        <Badge variant="warning">Imprevisto · Pendente</Badge>
+      </div>
+      <p className="line-clamp-2 break-words text-sm font-semibold leading-snug">{slot.label}</p>
+      <p className="text-xs opacity-85">
+        Pendente de confirmação · será gravado na agenda ao confirmar
+      </p>
+    </div>
   );
 }
 
@@ -205,7 +250,7 @@ export function ProtectedSleepCard({
           </span>
           <Link
             href="/onboarding"
-            className="shrink-0 font-medium underline underline-offset-4 hover:opacity-100"
+            className="inline-flex min-h-10 shrink-0 items-center font-medium underline underline-offset-4 hover:opacity-100"
           >
             Ajustar em preferências
           </Link>

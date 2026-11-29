@@ -19,19 +19,24 @@ import { ApiError, api, isApiError } from "@/lib/api";
 import type {
   Interval,
   ReallocateScheduleRequest,
+  ScheduleModality,
   ScheduleProposalResponse,
   ScheduleSlotKind,
   SessionPreferences,
   StudyGoal,
 } from "@/types/api";
 
-import { KIND_LABELS, buildZonedIso } from "./schedule-utils";
+import {
+  KIND_LABELS,
+  MODALITY_LABELS,
+  MODALITY_OPTIONS,
+  buildZonedIso,
+} from "./schedule-utils";
 
 const DISRUPTION_KINDS: readonly Exclude<ScheduleSlotKind, "sleep">[] = [
+  "other",
   "work",
   "class",
-  "commute",
-  "other",
 ] as const;
 
 interface ReallocateDialogProps {
@@ -82,11 +87,14 @@ function ReallocateDialogBody({
   onProposalReady,
 }: Omit<ReallocateDialogProps, "open" | "onOpenChange"> & { onClose: () => void }) {
   const formId = useId();
-  const [label, setLabel] = useState("Reunião extraordinária / Imprevisto");
-  const [kind, setKind] = useState<Exclude<ScheduleSlotKind, "sleep">>("work");
+  const [label, setLabel] = useState("");
+  const [kind, setKind] = useState<Exclude<ScheduleSlotKind, "sleep">>("other");
   const [dateKey, setDateKey] = useState(defaultDateKey);
-  const [startTime, setStartTime] = useState("14:00");
-  const [endTime, setEndTime] = useState("16:00");
+  const [startTime, setStartTime] = useState("08:00");
+  const [endTime, setEndTime] = useState("09:00");
+  const [modality, setModality] = useState<ScheduleModality>("presencial");
+  const [bufferBefore, setBufferBefore] = useState("0");
+  const [bufferAfter, setBufferAfter] = useState("0");
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -101,6 +109,19 @@ function ReallocateDialogBody({
       setError("O término do imprevisto deve ser posterior ao início.");
       return;
     }
+    const beforeMin = modality === "remoto" ? 0 : Number(bufferBefore);
+    const afterMin = modality === "remoto" ? 0 : Number(bufferAfter);
+    if (
+      Number.isNaN(beforeMin) ||
+      beforeMin < 0 ||
+      beforeMin > 180 ||
+      Number.isNaN(afterMin) ||
+      afterMin < 0 ||
+      afterMin > 180
+    ) {
+      setError("Informe deslocamento entre 0 e 180 minutos.");
+      return;
+    }
 
     setError(null);
     setSubmitting(true);
@@ -112,6 +133,9 @@ function ReallocateDialogBody({
           label: label.trim(),
           kind,
           fixed: true,
+          modality,
+          buffer_before_minutes: beforeMin,
+          buffer_after_minutes: afterMin,
           start: buildZonedIso(dateKey, startTime, preferences.timezone),
           end: buildZonedIso(dateKey, endTime, preferences.timezone),
         },
@@ -127,7 +151,7 @@ function ReallocateDialogBody({
     } catch (err) {
       const apiErr = isApiError(err)
         ? err
-        : new ApiError(0, "unknown", "Não foi possível simular o rebalanceamento.");
+        : new ApiError(0, "unknown", "Não foi possível calcular o rebalanceamento.");
       setError(apiErr.message);
     } finally {
       setSubmitting(false);
@@ -135,26 +159,32 @@ function ReallocateDialogBody({
   }
 
   return (
-    <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
-        <DialogHeader>
+    <DialogContent className="flex max-h-[90dvh] flex-col overflow-hidden sm:max-w-lg">
+        <DialogHeader className="shrink-0">
           <DialogTitle className="flex items-center gap-2">
             <Shuffle aria-hidden className="size-4 text-primary" />
-            Simular imprevisto e rebalancear
+            Adicionar imprevisto e rebalancear
           </DialogTitle>
           <DialogDescription>
-            O Vezo preserva seu sono, seus compromissos fixos e os estudos não afetados, mostrando
-            uma prévia das mudanças antes de salvar.
+            Informe o compromisso inesperado (como consulta na UBS ou reunião extra). O Vezo mostra
+            quais blocos de estudo serão movidos e, ao confirmar, registra o imprevisto na agenda e
+            aplica os novos horários.
           </DialogDescription>
         </DialogHeader>
 
-        <form id={formId} onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
+        <form
+          id={formId}
+          onSubmit={handleSubmit}
+          className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1"
+          noValidate
+        >
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={`${formId}-label`}>Imprevisto</Label>
             <Input
               id={`${formId}-label`}
               value={label}
               onChange={(e) => setLabel(e.target.value)}
-              placeholder="Ex.: Plantão extra ou entrega urgente"
+              placeholder="Ex.: Consulta dentista na UBS ou plantão extra"
               maxLength={200}
               required
             />
@@ -212,6 +242,67 @@ function ReallocateDialogBody({
             </div>
           </div>
 
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <Label htmlFor={`${formId}-modality`}>Modalidade</Label>
+              <select
+                id={`${formId}-modality`}
+                value={modality}
+                onChange={(e) => {
+                  const next = e.target.value as ScheduleModality;
+                  setModality(next);
+                  if (next === "remoto") {
+                    setBufferBefore("0");
+                    setBufferAfter("0");
+                  }
+                }}
+                className="h-11 w-full min-w-0 rounded-lg border border-input bg-card px-3 text-base text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+              >
+                {MODALITY_OPTIONS.map((m) => (
+                  <option key={m} value={m}>
+                    {MODALITY_LABELS[m]}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex min-w-0 flex-col justify-end text-xs text-muted-foreground">
+              {modality === "remoto"
+                ? "Sem deslocamento para compromissos remotos."
+                : "Informe o deslocamento de ida/volta se precisar sair de casa."}
+            </div>
+          </div>
+
+          {modality !== "remoto" ? (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="flex min-w-0 flex-col gap-1.5">
+                <Label htmlFor={`${formId}-buf-before`}>
+                  Deslocamento ida / antes (min)
+                </Label>
+                <Input
+                  id={`${formId}-buf-before`}
+                  type="number"
+                  min={0}
+                  max={180}
+                  value={bufferBefore}
+                  onChange={(e) => setBufferBefore(e.target.value)}
+                />
+              </div>
+              <div className="flex min-w-0 flex-col gap-1.5">
+                <Label htmlFor={`${formId}-buf-after`}>
+                  Deslocamento volta / depois (min)
+                </Label>
+                <Input
+                  id={`${formId}-buf-after`}
+                  type="number"
+                  min={0}
+                  max={180}
+                  value={bufferAfter}
+                  onChange={(e) => setBufferAfter(e.target.value)}
+                />
+              </div>
+            </div>
+          ) : null}
+
           <div className="flex min-w-0 flex-col gap-1.5">
             <Label htmlFor={`${formId}-note`}>Observação (opcional)</Label>
             <Input
@@ -226,13 +317,13 @@ function ReallocateDialogBody({
           {error ? (
             <Alert variant="destructive">
               <AlertTriangle aria-hidden />
-              <AlertTitle>Não foi possível simular</AlertTitle>
+              <AlertTitle>Não foi possível rebalancear</AlertTitle>
               <AlertDescription>{error}</AlertDescription>
             </Alert>
           ) : null}
         </form>
 
-        <DialogFooter>
+        <DialogFooter className="shrink-0 border-t pt-3">
           <Button
             type="button"
             variant="outline"

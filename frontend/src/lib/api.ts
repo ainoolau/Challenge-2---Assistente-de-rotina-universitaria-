@@ -22,6 +22,8 @@ import type {
   PreferencesUpdateRequest,
   ProposalActionResponse,
   ReallocateScheduleRequest,
+  ScheduleImportActionResponse,
+  ScheduleImportProposalResponse,
   ScheduleItemCreate,
   ScheduleItemResponse,
   ScheduleItemUpdate,
@@ -266,6 +268,22 @@ export const api = {
         `/schedule/proposals/${enc(proposalId)}/reject`,
         { method: "POST" },
       ),
+    /** Só chamar após clique explícito do usuário em "Confirmar e aplicar". */
+    confirmImport: (proposalId: string) =>
+      apiRequest<ScheduleImportActionResponse>(
+        `/schedule/imports/${enc(proposalId)}/confirm`,
+        { method: "POST" },
+      ),
+    rejectImport: (proposalId: string) =>
+      apiRequest<ScheduleImportActionResponse>(
+        `/schedule/imports/${enc(proposalId)}/reject`,
+        { method: "POST" },
+      ),
+    extractFromMessage: (message: string) =>
+      apiRequest<ScheduleImportProposalResponse>("/schedule/imports/from-message", {
+        method: "POST",
+        body: { message },
+      }),
   },
 
   documents: {
@@ -279,6 +297,11 @@ export const api = {
         body: form,
       });
     },
+    extractSchedule: (filename: string) =>
+      apiRequest<ScheduleImportProposalResponse>("/documents/extract-schedule", {
+        method: "POST",
+        body: { filename },
+      }),
   },
 
   goals: {

@@ -14,7 +14,9 @@ Configuração por variáveis de ambiente:
 
 from __future__ import annotations
 
+import atexit
 import os
+import threading
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -75,13 +77,65 @@ def expected_rank(
     return None
 
 
+class _SharedLocalQdrantClient:
+    """Proxy thread-safe sobre um QdrantClient local em disco compartilhado no processo.
+
+    No modo disco (`QdrantClient(path=...)`), o Qdrant usa lock exclusivo de arquivo.
+    Compartilhar uma única instância por caminho + serializar operações com RLock evita
+    erros 503 intermitentes sob requisições concorrentes (ex.: troca rápida de abas ou
+    double-mount do React) sem fechar o cliente compartilhado a cada chamada.
+    """
+
+    def __init__(self, inner: QdrantClient) -> None:
+        self._inner = inner
+        self._lock = threading.RLock()
+
+    def close(self, *args: Any, **kwargs: Any) -> None:
+        # No-op: o cliente compartilhado permanece aberto até o encerramento do processo.
+        return None
+
+    def _force_close(self) -> None:
+        with self._lock:
+            self._inner.close()
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._inner, name)
+        if not callable(attr):
+            return attr
+
+        def _locked(*args: Any, **kwargs: Any) -> Any:
+            with self._lock:
+                return attr(*args, **kwargs)
+
+        return _locked
+
+
+_LOCAL_POOL_LOCK = threading.RLock()
+_LOCAL_CLIENTS: dict[Path, _SharedLocalQdrantClient] = {}
+
+
+def close_local_clients() -> None:
+    """Fecha todos os clientes locais em cache (usado no shutdown do processo/testes)."""
+    with _LOCAL_POOL_LOCK:
+        clients = list(_LOCAL_CLIENTS.values())
+        _LOCAL_CLIENTS.clear()
+    for shared in clients:
+        try:
+            shared._force_close()
+        except Exception:
+            pass
+
+
+atexit.register(close_local_clients)
+
+
 def get_client(
     local_path: Path | str | None = None, *, create_if_missing: bool = False
 ) -> QdrantClient:
     """Servidor se QDRANT_URL estiver definido; senão, o Qdrant local em disco.
 
-    Atenção: no modo local só um processo abre a pasta por vez. Rode a demo
-    depois que a ingestão terminar.
+    No modo local, reutiliza um proxy thread-safe por diretório resolvido para evitar
+    conflitos de lock de pasta entre threads concorrentes no mesmo processo.
     """
     from qdrant_client import QdrantClient
 
@@ -93,7 +147,13 @@ def get_client(
         if not create_if_missing:
             raise FileNotFoundError(f"Base vetorial local não encontrada em {path}.")
         path.mkdir(parents=True, exist_ok=True)
-    return QdrantClient(path=str(path))
+    resolved = path.resolve()
+    with _LOCAL_POOL_LOCK:
+        shared = _LOCAL_CLIENTS.get(resolved)
+        if shared is None:
+            shared = _SharedLocalQdrantClient(QdrantClient(path=str(resolved)))
+            _LOCAL_CLIENTS[resolved] = shared
+        return cast("QdrantClient", shared)
 
 
 @lru_cache(maxsize=1)

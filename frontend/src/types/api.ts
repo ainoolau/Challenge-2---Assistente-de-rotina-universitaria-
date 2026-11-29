@@ -207,6 +207,10 @@ export interface OptimizeScheduleRequest {
   horizon: Interval;
   /** 1 a 50 metas. */
   study_goals: StudyGoal[];
+  /** Datas YYYY-MM-DD em que o usuário prefere não estudar. */
+  excluded_dates?: string[];
+  /** Distribui blocos de estudo entre os dias disponíveis até o prazo (padrão true). */
+  spread_across_days?: boolean;
   buffer_minutes?: number | null;
   max_block_minutes?: number | null;
   min_block_minutes?: number | null;
@@ -256,6 +260,41 @@ export interface DocumentUploadResponse {
 export interface DocumentItem {
   filename: string;
   created_at: string | null;
+}
+
+export type ScheduleImportAction = "add" | "update" | "remove";
+
+export interface ScheduleImportOperation {
+  op_id: string;
+  action: ScheduleImportAction;
+  reason: string;
+  target_item_id: string | null;
+  target_label: string | null;
+  previous_summary: string | null;
+  item: ScheduleItemCreate | null;
+}
+
+export interface ScheduleImportProposalResponse {
+  proposal_id: string | null;
+  filename: string;
+  status: "pending" | "empty";
+  base_version: number;
+  requires_confirmation: true;
+  summary: string;
+  operations: ScheduleImportOperation[];
+  warnings: string[];
+  created_at: string | null;
+}
+
+export interface ScheduleImportActionResponse {
+  proposal_id: string;
+  status: "confirmed" | "rejected";
+  schedule_version: number;
+  added_count: number;
+  updated_count: number;
+  removed_count: number;
+  items_count: number;
+  message: string;
 }
 
 export type ChatScope = "private" | "demo";
