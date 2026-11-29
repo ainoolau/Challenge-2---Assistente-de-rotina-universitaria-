@@ -79,7 +79,7 @@ class DefaultOrchestratorManager:
                 "Nenhuma resposta foi inventada."
             )
 
-        min_interval = max(0.0, float(os.getenv("VEZO_LLM_MIN_CALL_INTERVAL", "5")))
+        min_interval = max(0.0, float(os.getenv("VEZO_LLM_MIN_CALL_INTERVAL", "1.5")))
         llm = GroqLLM(LLMConfig(min_call_interval=min_interval))
         if hasattr(llm, "set_pacer"):
             llm.set_pacer(self._pacer)

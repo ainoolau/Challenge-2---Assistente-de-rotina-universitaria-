@@ -213,7 +213,14 @@ class ResearchAgent:
                 "facts vazio somente se nenhum trecho contiver qualquer fato útil à pergunta.",
                 {
                     "question": question,
-                    "chunks": [c.model_dump() for c in chunks],
+                    "chunks": [
+                        {
+                            "source_id": c.source_id,
+                            "source": c.source,
+                            "text": c.text,
+                        }
+                        for c in chunks
+                    ],
                     "refinement_available": research_attempt == 0,
                 },
                 ResearchNotes,

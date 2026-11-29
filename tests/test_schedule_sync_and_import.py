@@ -817,3 +817,72 @@ def test_reallocate_reasons_use_human_pt_dates_not_raw_iso() -> None:
     joined = " ".join(prop.reasons)
     assert not re.search(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", joined)
     assert "ter 01/12 06:00" in joined
+
+
+def test_schedule_mirror_separates_upcoming_and_completed_history_with_cutoff() -> None:
+    """Histórico realizado aparece em seção separada (<=90d) sem misturar com próximos."""
+    tz = ZoneInfo("America/Sao_Paulo")
+    prefs = SessionPreferences(timezone="America/Sao_Paulo")
+    now = datetime(2026, 11, 29, 19, 0, tzinfo=tz)
+    items = [
+        # Mais antigo que 90 dias -> fora do espelho RAG (evita poluir Top-3)
+        ScheduleItemResponse(
+            item_id="old-1",
+            label="Prova Antiga",
+            kind="class",
+            fixed=True,
+            modality="presencial",
+            start=datetime(2026, 7, 1, 9, 0, tzinfo=tz),
+            end=datetime(2026, 7, 1, 11, 0, tzinfo=tz),
+            created_at=now.isoformat(),
+            updated_at=now.isoformat(),
+        ),
+        # Realizado recentemente -> seção de histórico
+        ScheduleItemResponse(
+            item_id="past-1",
+            label="Consulta na UBS",
+            kind="other",
+            fixed=True,
+            modality="presencial",
+            start=datetime(2026, 11, 20, 8, 0, tzinfo=tz),
+            end=datetime(2026, 11, 20, 9, 0, tzinfo=tz),
+            created_at=now.isoformat(),
+            updated_at=now.isoformat(),
+        ),
+        # Futuro -> seção de próximos compromissos
+        ScheduleItemResponse(
+            item_id="fut-1",
+            label="Residência Integral",
+            kind="work",
+            fixed=True,
+            modality="presencial",
+            start=datetime(2026, 11, 30, 8, 0, tzinfo=tz),
+            end=datetime(2026, 11, 30, 18, 0, tzinfo=tz),
+            created_at=now.isoformat(),
+            updated_at=now.isoformat(),
+        ),
+    ]
+    md = build_schedule_mirror_markdown(
+        items=items, goals=[], preferences=prefs, now=now
+    )
+    assert "## Próximos Compromissos da Agenda" in md
+    assert "## Histórico de Compromissos Realizados" in md
+    upcoming_part, history_part = md.split("## Histórico de Compromissos Realizados", 1)
+    assert "Residência Integral" in upcoming_part
+    assert "Consulta na UBS" not in upcoming_part
+    assert "Consulta na UBS" in history_part
+    assert "Realizado em: Sexta-feira 20/11/2026 08:00–09:00" in history_part
+    assert "Prova Antiga" not in md
+
+
+def test_default_orchestrator_manager_uses_fast_interactive_pacing(monkeypatch) -> None:
+    """Pacing interativo padrão reduz espera artificial para 1.5s mantendo override por env."""
+    from src.api.dependencies import DefaultOrchestratorManager
+
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_dummy")
+    monkeypatch.delenv("VEZO_LLM_MIN_CALL_INTERVAL", raising=False)
+    mgr = DefaultOrchestratorManager()
+    assert mgr.get_llm().config.min_call_interval == 1.5
+
+    monkeypatch.setenv("VEZO_LLM_MIN_CALL_INTERVAL", "3.0")
+    assert mgr.get_llm().config.min_call_interval == 3.0

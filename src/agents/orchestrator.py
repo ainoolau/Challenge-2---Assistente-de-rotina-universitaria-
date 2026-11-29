@@ -1,5 +1,6 @@
 """Orquestração determinística com uma única rodada de correção."""
 
+import threading
 import time
 import urllib.error
 from dataclasses import asdict
@@ -168,14 +169,20 @@ class MultiAgentOrchestrator:
             ),
             error=error,
         )
-        active_tracker = (
-            self.tracker
-            if self.tracker is not None
-            else (get_default_tracker() if self.mode == "live" else None)
-        )
-        if active_tracker is not None:
+        if self.tracker is not None:
             try:
-                active_tracker.log_multiagent_run(result)
+                self.tracker.log_multiagent_run(result)
             except Exception:
                 pass
+        elif self.mode == "live":
+
+            def _log_async() -> None:
+                try:
+                    get_default_tracker().log_multiagent_run(result)
+                except Exception:
+                    pass
+
+            threading.Thread(
+                target=_log_async, name="vezo-mlflow-log", daemon=True
+            ).start()
         return result
