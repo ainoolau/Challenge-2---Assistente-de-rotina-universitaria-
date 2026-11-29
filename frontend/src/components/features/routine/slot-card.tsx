@@ -66,17 +66,20 @@ export function ScheduleSlotCard({
   item,
   timeZone,
   hasConflict = false,
+  isPast = false,
   onSelect,
 }: {
   item: ScheduleItemResponse;
   timeZone: string;
   hasConflict?: boolean;
+  isPast?: boolean;
   onSelect: (item: ScheduleItemResponse) => void;
 }) {
   const start = toLocalTimeHHMM(item.start, timeZone);
   const end = toLocalTimeHHMM(item.end, timeZone);
   const mins = durationMinutes(item.start, item.end);
-  const slotClass = hasConflict ? "vezo-slot-conflict" : KIND_CLASS[item.kind];
+  const slotClass =
+    hasConflict && !isPast ? "vezo-slot-conflict" : KIND_CLASS[item.kind];
 
   return (
     <button
@@ -86,6 +89,7 @@ export function ScheduleSlotCard({
         slotClass,
         "group flex min-h-11 w-full min-w-0 flex-col gap-1.5 px-3 py-2.5 text-left transition-opacity hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
         item.kind === "commute" && "py-2",
+        isPast && "opacity-60 saturate-50 hover:opacity-85",
       )}
     >
       <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-1.5">
@@ -98,24 +102,38 @@ export function ScheduleSlotCard({
         </span>
 
         <div className="flex flex-wrap items-center gap-1">
-          {hasConflict ? (
-            <Badge variant="destructive">
-              <AlertTriangle aria-hidden />
-              Conflito
-            </Badge>
-          ) : null}
-          {item.fixed ? (
-            <Badge variant="secondary">
-              <Pin aria-hidden />
-              Fixo
+          {isPast ? (
+            <Badge variant="outline" className="text-muted-foreground">
+              <CheckCircle2 aria-hidden />
+              Realizado
             </Badge>
           ) : (
-            <Badge variant="success">Confirmado</Badge>
+            <>
+              {hasConflict ? (
+                <Badge variant="destructive">
+                  <AlertTriangle aria-hidden />
+                  Conflito
+                </Badge>
+              ) : null}
+              {item.fixed ? (
+                <Badge variant="secondary">
+                  <Pin aria-hidden />
+                  Fixo
+                </Badge>
+              ) : (
+                <Badge variant="success">Confirmado</Badge>
+              )}
+            </>
           )}
         </div>
       </div>
 
-      <p className="line-clamp-2 w-full break-words text-sm font-semibold leading-snug">
+      <p
+        className={cn(
+          "line-clamp-2 w-full break-words text-sm leading-snug",
+          isPast ? "font-medium" : "font-semibold",
+        )}
+      >
         {item.label}
       </p>
 

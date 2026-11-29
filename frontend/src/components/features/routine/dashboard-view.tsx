@@ -224,6 +224,7 @@ function AuthenticatedRoutine({
   onSessionExpired: () => void;
 }) {
   const todayKey = useTodayKey(sessionTimezone);
+  const nowMs = useNowMs();
 
   const [viewMode, setViewMode] = useState<RoutineViewMode>("semana");
   const [selectedDateKey, setSelectedDateKey] = useState<string | null>(null);
@@ -1073,6 +1074,9 @@ function AuthenticatedRoutine({
                               item={entry.item}
                               timeZone={timeZone}
                               hasConflict={itemHasConflict(entry.item, conflicts)}
+                              isPast={
+                                nowMs > 0 && new Date(entry.item.end).getTime() <= nowMs
+                              }
                               onSelect={openEditDialog}
                             />
                           );
@@ -1173,6 +1177,9 @@ function AuthenticatedRoutine({
                             item={entry.item}
                             timeZone={timeZone}
                             hasConflict={itemHasConflict(entry.item, conflicts)}
+                            isPast={
+                              nowMs > 0 && new Date(entry.item.end).getTime() <= nowMs
+                            }
                             onSelect={openEditDialog}
                           />
                         );
@@ -1238,12 +1245,12 @@ function AuthenticatedRoutine({
                 {monthGrid.days.map((dayKey) => {
                   const inMonth = dayKey.startsWith(monthGrid.currentMonthPrefix);
                   const isToday = dayKey === todayKey;
+                  const isPastDay = dayKey < todayKey;
                   const dayItems = itemsByDay[dayKey] ?? [];
                   const dayProposed = proposedByDay[dayKey] ?? [];
                   const dayDeadlines = goalDeadlinesByDay[dayKey] ?? [];
-                  const hasDayConflict = dayItems.some((item) =>
-                    itemHasConflict(item, conflicts),
-                  );
+                  const hasDayConflict =
+                    !isPastDay && dayItems.some((item) => itemHasConflict(item, conflicts));
 
                   return (
                     <button
@@ -1256,6 +1263,7 @@ function AuthenticatedRoutine({
                       className={cn(
                         "flex min-h-12 min-w-0 flex-col items-center justify-between rounded-md border p-1 text-center transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring sm:min-h-14 sm:items-start sm:p-1.5 sm:text-left",
                         !inMonth && "opacity-45",
+                        inMonth && isPastDay && "opacity-75",
                         isToday && "border-primary bg-accent/50",
                         hasDayConflict && "border-destructive",
                       )}
@@ -1265,7 +1273,14 @@ function AuthenticatedRoutine({
                       </span>
                       <div className="flex max-w-full flex-wrap items-center justify-center gap-0.5 sm:justify-start sm:gap-1">
                         {dayItems.length > 0 ? (
-                          <span className="rounded bg-primary/15 px-1 font-mono text-[0.625rem] font-semibold leading-tight text-primary">
+                          <span
+                            className={cn(
+                              "rounded px-1 font-mono text-[0.625rem] font-semibold leading-tight",
+                              isPastDay
+                                ? "bg-muted text-muted-foreground"
+                                : "bg-primary/15 text-primary",
+                            )}
+                          >
                             {dayItems.length}
                           </span>
                         ) : null}
@@ -1364,4 +1379,10 @@ function useTodayKey(timeZone: string): string {
     () => toDateKey(new Date(), timeZone),
     () => "2026-11-23",
   );
+}
+
+const getClientNowMs = () => Date.now();
+
+function useNowMs(): number {
+  return useSyncExternalStore(noopSubscribe, getClientNowMs, () => 0);
 }

@@ -17,7 +17,7 @@ import hashlib
 import tempfile
 import threading
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -29,6 +29,8 @@ from .schemas import ScheduleItemResponse, SessionPreferences
 
 SCHEDULE_MIRROR_SOURCE = "minha_agenda_vezo.txt"
 PRIVATE_COLLECTION = "vezo_user_private"
+HISTORY_WINDOW_DAYS = 90
+MAX_HISTORY_ITEMS = 60
 
 _WEEKDAY_PT = (
     "Segunda-feira",
@@ -100,13 +102,20 @@ def build_schedule_mirror_markdown(
     upcoming = [
         item for item in sorted_items if item.end.astimezone(tz).date() >= today_date
     ]
-    active_items = upcoming if upcoming else sorted_items
+    history_cutoff = today_date - timedelta(days=HISTORY_WINDOW_DAYS)
+    history = [
+        item
+        for item in reversed(sorted_items)
+        if history_cutoff <= item.end.astimezone(tz).date() < today_date
+    ][:MAX_HISTORY_ITEMS]
 
-    if active_items:
+    def _group_by_activity(
+        subset: Sequence[ScheduleItemResponse],
+    ) -> dict[tuple[str, str, str, bool, int, int], list[ScheduleItemResponse]]:
         grouped: dict[
             tuple[str, str, str, bool, int, int], list[ScheduleItemResponse]
         ] = {}
-        for item in active_items:
+        for item in subset:
             key = (
                 item.label,
                 item.kind,
@@ -116,7 +125,20 @@ def build_schedule_mirror_markdown(
                 item.buffer_after_minutes,
             )
             grouped.setdefault(key, []).append(item)
+        return grouped
 
+    def _format_slots(subset: Sequence[ScheduleItemResponse]) -> str:
+        return "; ".join(
+            (
+                f"{format_weekday_pt(it.start.astimezone(tz))} "
+                f"{it.start.astimezone(tz).strftime('%d/%m/%Y')} "
+                f"{it.start.astimezone(tz).strftime('%H:%M')}–"
+                f"{it.end.astimezone(tz).strftime('%H:%M')}"
+            )
+            for it in subset
+        )
+
+    if upcoming:
         sections.append("")
         sections.append(
             f"## Próximos Compromissos da Agenda (a partir de {weekday}, {date_br})"
@@ -128,7 +150,7 @@ def build_schedule_mirror_markdown(
             fixed,
             buf_before,
             buf_after,
-        ), group_items in grouped.items():
+        ), group_items in _group_by_activity(upcoming).items():
             kind_label = _KIND_PT.get(kind, kind)
             mod_label = _MODALITY_PT.get(modality, modality)
             fix_label = "Fixo" if fixed else "Flexível"
@@ -138,22 +160,34 @@ def build_schedule_mirror_markdown(
             if buf_after > 0:
                 buf_parts.append(f"volta {buf_after} min")
             buf_note = f", deslocamento {' / '.join(buf_parts)}" if buf_parts else ""
-            slots_str = "; ".join(
-                (
-                    f"{format_weekday_pt(it.start.astimezone(tz))} "
-                    f"{it.start.astimezone(tz).strftime('%d/%m/%Y')} "
-                    f"{it.start.astimezone(tz).strftime('%H:%M')}–"
-                    f"{it.end.astimezone(tz).strftime('%H:%M')}"
-                )
-                for it in group_items
-            )
             sections.append(
-                f"- {label} ({kind_label}, {mod_label}, {fix_label}{buf_note}): {slots_str}."
+                f"- {label} ({kind_label}, {mod_label}, {fix_label}{buf_note}): "
+                f"{_format_slots(group_items)}."
             )
-    else:
+    elif not history:
         sections.append("")
         sections.append("## Compromissos da Agenda")
         sections.append("- Nenhum compromisso cadastrado na agenda até o momento.")
+
+    if history:
+        sections.append("")
+        sections.append(
+            f"## Histórico de Compromissos Realizados (dias anteriores a {date_br})"
+        )
+        for (
+            label,
+            kind,
+            modality,
+            _fixed,
+            _buf_before,
+            _buf_after,
+        ), group_items in _group_by_activity(history).items():
+            kind_label = _KIND_PT.get(kind, kind)
+            mod_label = _MODALITY_PT.get(modality, modality)
+            sections.append(
+                f"- {label} ({kind_label}, {mod_label}) — Realizado em: "
+                f"{_format_slots(group_items)}."
+            )
 
     sorted_goals = sorted(goals, key=lambda g: (g.deadline, -g.priority, g.goal_id))
     if sorted_goals:

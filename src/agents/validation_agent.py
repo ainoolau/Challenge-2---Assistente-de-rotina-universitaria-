@@ -40,8 +40,19 @@ class ValidationAgent:
             "As limitações também não podem introduzir fatos sem fonte. factual_ok só é true se tudo estiver sustentado.",
             {
                 "question": request.question,
-                "chunks": [c.model_dump() for c in retrieval.chunks],
-                "proposal": proposal.model_dump(mode="json"),
+                "chunks": [
+                    {
+                        "source_id": c.source_id,
+                        "source": c.source,
+                        "text": c.text,
+                    }
+                    for c in retrieval.chunks
+                ],
+                "proposal": {
+                    "answer": proposal.answer,
+                    "claims": [cl.model_dump() for cl in proposal.claims],
+                    "limitations": proposal.limitations,
+                },
             },
             ValidationNotes,
         )

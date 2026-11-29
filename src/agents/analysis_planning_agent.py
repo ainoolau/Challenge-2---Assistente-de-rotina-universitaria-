@@ -33,7 +33,14 @@ class AnalysisPlanningAgent:
             {
                 "question": request.question,
                 "retrieval": {
-                    "chunks": [c.model_dump() for c in retrieval.chunks],
+                    "chunks": [
+                        {
+                            "source_id": c.source_id,
+                            "source": c.source,
+                            "text": c.text,
+                        }
+                        for c in retrieval.chunks
+                    ],
                     "verified_facts": [
                         f.model_dump() for f in retrieval.verified_facts
                     ],
