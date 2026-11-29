@@ -296,7 +296,7 @@ export function GoalsPanel({
             type="button"
             disabled={goals.length === 0 || optimizing || isPastWeek}
             onClick={onOptimize}
-            className="w-full sm:w-auto"
+            className="w-full bg-highlight font-semibold text-highlight-foreground hover:bg-highlight/90 sm:w-auto"
           >
             <Sparkles aria-hidden />
             {optimizing ? "Calculando proposta…" : "Otimizar semana"}

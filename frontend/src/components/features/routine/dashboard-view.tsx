@@ -1030,7 +1030,11 @@ function AuthenticatedRoutine({
                           {header.weekdayShort} ·{" "}
                           <span className="font-mono">{header.dayMonth}</span>
                         </CardTitle>
-                        {isToday ? <Badge variant="default">Hoje</Badge> : null}
+                        {isToday ? (
+                          <Badge className="bg-highlight font-semibold text-highlight-foreground">
+                            Hoje
+                          </Badge>
+                        ) : null}
                         {isPastDay ? <Badge variant="outline">Passado</Badge> : null}
                       </div>
 
@@ -1381,8 +1385,16 @@ function useTodayKey(timeZone: string): string {
   );
 }
 
-const getClientNowMs = () => Date.now();
-
 function useNowMs(): number {
-  return useSyncExternalStore(noopSubscribe, getClientNowMs, () => 0);
+  const [nowMs, setNowMs] = useState(0);
+  useEffect(() => {
+    const sync = () => setNowMs(Date.now());
+    const init = window.setTimeout(sync, 0);
+    const interval = window.setInterval(sync, 60_000);
+    return () => {
+      window.clearTimeout(init);
+      window.clearInterval(interval);
+    };
+  }, []);
+  return nowMs;
 }
