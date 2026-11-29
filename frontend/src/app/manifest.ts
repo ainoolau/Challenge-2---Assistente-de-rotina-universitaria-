@@ -14,8 +14,8 @@ export default function manifest(): MetadataRoute.Manifest {
     scope: "/",
     display: "standalone",
     orientation: "portrait",
-    background_color: BRAND.colors.backgroundLight,
-    theme_color: BRAND.colors.ocean,
+    background_color: BRAND.colors.plum,
+    theme_color: BRAND.colors.plum,
     categories: ["education", "productivity"],
     icons: [
       { src: "/icon/192", sizes: "192x192", type: "image/png", purpose: "any" },

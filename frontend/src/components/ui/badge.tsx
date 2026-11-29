@@ -21,7 +21,7 @@ const badgeVariants = cva(
         warning: "border-warning bg-warning-subtle text-warning-subtle-foreground",
         success: "border-success bg-success-subtle text-success-subtle-foreground",
         proposal:
-          "border-2 border-dashed border-slot-study-proposed bg-slot-study-proposed-bg text-slot-study-proposed-fg",
+          "border border-slot-study-proposed/40 bg-highlight text-highlight-foreground font-semibold",
       },
     },
     defaultVariants: {

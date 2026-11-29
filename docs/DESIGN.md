@@ -42,87 +42,78 @@ Para garantir acabamento profissional e autoral na entrega aos mentores:
 
 Todos os componentes em `frontend/` devem consumir **exclusivamente tokens semânticos** via CSS variables definidos em [`frontend/src/styles/tokens.css`](../frontend/src/styles/tokens.css) (importado por [`frontend/src/app/globals.css`](../frontend/src/app/globals.css)). **Nunca** espalhar códigos hexadecimais hardcoded nos componentes.
 
-### 3.1. Paleta Oficial da Marca (Primitivos)
+### 3.1. Paleta Oficial da Marca (Regra 60-30-10 Votada pela Equipe)
 
-Extraída diretamente do guia oficial de identidade visual da marca Vezo (evidência anexada na Issue/PR `#46`):
+Paleta oficial consolidada pela equipe (Urbano · Focado · Energético) e codificada em [`frontend/src/styles/tokens.css`](../frontend/src/styles/tokens.css):
 
-| Nome Oficial | Variável Primitiva | Hexadecimal | RGB | Papel na Identidade |
+| Proporção / Nome Oficial | Variável Primitiva | Hexadecimal | RGB | Papel na Identidade |
 | :--- | :--- | :--- | :--- | :--- |
-| **Azul-Oceano** | `--vezo-ocean` | `#094D60` | `9, 77, 96` | Cor primária no modo claro, ações principais, aulas (`class`) |
-| **Turquesa Vibrante** | `--vezo-turquoise` | `#25CBC1` | `37, 203, 193` | Cor primária no modo escuro, acento de foco e propostas da IA |
-| **Verde-Folha Claro** | `--vezo-leaf` | `#94E09F` | `148, 224, 159` | Destaque positivo no modo escuro, estudo confirmado e confirmação |
-| **Verde-Menta** | `--vezo-mint` | `#75D0A4` | `117, 208, 164` | Estado de sucesso no modo escuro e base de tons de confirmação |
-| **Amarelo-Pastel** | `--vezo-butter` | `#FCEC95` | `252, 236, 149` | Avisos, lacunas documentais e horas `unallocated` |
-| **Fundo Escuro Base** | `--vezo-ink-dark` | `#101C1C` | `16, 28, 28` | `--foreground` no modo claro e `--background` no modo escuro |
-| **Superfície Escura** | `--vezo-surface-dark` | `#1B2A2F` | `27, 42, 47` | `--card` e `--popover` no modo escuro |
-| **Superfície Elevada** | `--vezo-surface-elevated` | `#27373D` | `39, 55, 61` | `--secondary` no modo escuro |
+| **60% — Cinza Concreto** | `--vezo-concrete` | `#F4F5F6` | `244, 245, 246` | Fundo principal e base calma no modo claro (com cards `#FFFFFF`) |
+| **30% — Roxo Vibrante** | `--vezo-plum` | `#4A154B` | `74, 21, 75` | Identidade primária no claro, ações principais, logo, navegação ativa, blocos de aulas (`class`) e fundo da Splash Screen |
+| **10% — Limão Siciliano** | `--vezo-lime` | `#C4E834` | `196, 232, 52` | Destaques cirúrgicos com texto escuro (`#4A154B`/`#1C141D`): selo `Proposta`, CTA `Otimizar semana`, badge `Hoje`, acento do logo e primária no modo escuro |
+| **Oliva Profundo (UI Claro)** | `--vezo-lime-deep` | `#5E7E00` | `94, 126, 0` | Borda tracejada de propostas da IA sobre fundo claro (`4.40:1` AA UI) |
+| **Tinta Neutra Escura** | `--vezo-ink` | `#1C141D` | `28, 20, 29` | `--foreground` no modo claro (`16.48:1` AAA) |
+| **Fundo Escuro Base** | `--vezo-ink-dark` | `#160D17` | `22, 13, 23` | `--background` no modo escuro (`.dark`) |
+| **Superfície Escura** | `--vezo-surface-dark` | `#241626` | `36, 22, 38` | `--card` e `--popover` no modo escuro |
+| **Superfície Elevada** | `--vezo-surface-elevated` | `#2F1D32` | `47, 29, 50` | `--secondary` no modo escuro |
 
-> **Regra de uso:** os primitivos `--vezo-*` existem apenas como base em `tokens.css`. Os componentes devem referenciar os tokens semânticos das seções **3.2** e **3.3**.
+> **Regra de uso:** os primitivos `--vezo-*` existem apenas como base em `tokens.css`. Os componentes devem referenciar exclusivamente tokens semânticos (`--primary`, `--highlight`, `--slot-*`, etc.). Nunca usar texto branco sobre `#C4E834` nem texto `#C4E834` sobre fundos claros.
 
 ### 3.2. Tokens Semânticos Base (`shadcn/ui` — Claro e Escuro)
 
 | Token | Modo Claro (`:root`) | Modo Escuro (`.dark`) | Papel na Interface |
 | :--- | :--- | :--- | :--- |
-| `--background` | `#F6FAFA` | `#101C1C` | Fundo principal da aplicação |
-| `--foreground` | `#101C1C` | `#F0F7F7` | Texto primário |
-| `--card` / `--card-foreground` | `#FFFFFF` / `#101C1C` | `#1B2A2F` / `#F0F7F7` | Cartões de agenda, painéis e containers |
-| `--popover` / `--popover-foreground` | `#FFFFFF` / `#101C1C` | `#1B2A2F` / `#F0F7F7` | Popovers de citação, menus e drawers |
-| `--primary` / `--primary-foreground` | `#094D60` / `#FFFFFF` | `#25CBC1` / `#072226` | Ações principais ("Confirmar plano", envio no chat) |
-| `--secondary` / `--secondary-foreground` | `#EBF3F4` / `#101C1C` | `#27373D` / `#E6F2F2` | Botões secundários e chips de filtro (Hoje/Semana/Mês) |
-| `--muted` / `--muted-foreground` | `#EDF4F4` / `#42585E` | `#1F3036` / `#9FB7BC` | Fundos sutis, metadados, horários e timestamps |
-| `--accent` / `--accent-foreground` | `#E1F6F5` / `#094D60` | `#123C47` / `#94E09F` | Hover, item selecionado e destaques discretos |
-| `--border` | `#C5D7DA` | `#324950` | Bordas finas `1px` e divisórias |
-| `--input` | `#738F96` | `#607F87` | Borda de inputs/selects (contraste UI `>= 3:1`) |
-| `--ring` | `#094D60` | `#25CBC1` | Anel de foco acessível (`focus-visible`) |
+| `--background` | `#F4F5F6` | `#160D17` | Fundo principal da aplicação |
+| `--foreground` | `#1C141D` | `#F4F5F6` | Texto primário (`16.48:1` / `17.43:1` AAA) |
+| `--card` / `--card-foreground` | `#FFFFFF` / `#1C141D` | `#241626` / `#F4F5F6` | Cartões de agenda, painéis e containers |
+| `--popover` / `--popover-foreground` | `#FFFFFF` / `#1C141D` | `#241626` / `#F4F5F6` | Popovers de citação, menus e drawers |
+| `--primary` / `--primary-foreground` | `#4A154B` / `#FFFFFF` | `#C4E834` / `#160D17` | Ações principais ("Confirmar e aplicar", envio no chat) (`14.00:1` / `13.53:1` AAA) |
+| `--highlight` / `--highlight-foreground` | `#C4E834` / `#4A154B` | `#C4E834` / `#160D17` | 10% Destaque Limão Siciliano (selo `Proposta`, `Otimizar semana`, `Hoje`) (`9.96:1` AAA) |
+| `--secondary` / `--secondary-foreground` | `#EAECEF` / `#1C141D` | `#2F1D32` / `#EFEAF0` | Botões secundários e chips de filtro (Hoje/Semana/Mês) |
+| `--muted` / `--muted-foreground` | `#ECEEF0` / `#524A54` | `#2B1A2E` / `#B8A8BC` | Fundos sutis, metadados, horários e timestamps |
+| `--accent` / `--accent-foreground` | `#F4EAF5` / `#4A154B` | `#3A1B3D` / `#C4E834` | Hover, item selecionado e destaques discretos |
+| `--border` | `#D5D8DD` | `#3E2A42` | Bordas finas `1px` e divisórias |
+| `--input` | `#7B747E` | `#7A6380` | Borda de inputs/selects (contraste UI `>= 3:1`) |
+| `--ring` | `#4A154B` | `#C4E834` | Anel de foco acessível (`focus-visible`) |
 | `--destructive` / `--destructive-foreground` | `#B91C1C` / `#FFFFFF` | `#F87171` / `#3B0808` | Conflitos (`input_conflicts`), erro `409` e ações destrutivas |
-| `--destructive-subtle` / `*-foreground` | `#FEF2F2` / `#991B1B` | `#2E1518` / `#FCA5A5` | Banners e alertas suaves de conflito/erro |
-| `--warning` / `--warning-foreground` | `#9A6700` / `#FFFFFF` | `#FCEC95` / `#101C1C` | Lacunas, prazos apertados e minutos `unallocated` |
-| `--warning-subtle` / `*-foreground` | `#FEFBE6` / `#6B4700` | `#2C2814` / `#FCEC95` | Banners e alertas suaves de lacunas/atenção |
-| `--warning-accent` / `*-foreground` | `#FCEC95` / `#101C1C` | `#FCEC95` / `#101C1C` | Badge sólido em Amarelo-Pastel oficial com texto escuro |
-| `--success` / `--success-foreground` | `#176B45` / `#FFFFFF` | `#75D0A4` / `#0B2419` | Plano auditado/confirmado e status saudável |
-| `--success-subtle` / `*-foreground` | `#ECFDF3` / `#135336` | `#132E24` / `#94E09F` | Banners de confirmação aplicada |
+| `--destructive-subtle` / `*-foreground` | `#FEF2F2` / `#991B1B` | `#351518` / `#FCA5A5` | Banners e alertas suaves de conflito/erro |
+| `--warning` / `--warning-foreground` | `#9A6700` / `#FFFFFF` | `#FBBF24` / `#1C141D` | Lacunas, prazos apertados e imprevistos pendentes |
+| `--warning-subtle` / `*-foreground` | `#FEFBE6` / `#6B4700` | `#2E240D` / `#FDE68A` | Banners e alertas suaves de lacunas/abstenção |
+| `--warning-accent` / `*-foreground` | `#C4E834` / `#1C141D` | `#C4E834` / `#160D17` | Badge sólido em Limão Siciliano com texto escuro (`12.80:1` AAA) |
+| `--success` / `--success-foreground` | `#1E6B38` / `#FFFFFF` | `#4ADE80` / `#0B2419` | Plano auditado/confirmado e status saudável |
+| `--success-subtle` / `*-foreground` | `#EAF6EC` / `#1E4620` | `#142B1A` / `#A7E8B5` | Banners de confirmação aplicada |
 
 ### 3.3. Tokens Semânticos de Domínio (Agenda Vezo)
 
-Classes utilitárias prontas em `tokens.css`: `.vezo-slot-class`, `.vezo-slot-work`, `.vezo-slot-commute`, `.vezo-slot-sleep`, `.vezo-slot-conflict`, `.vezo-slot-study-proposed`, `.vezo-slot-study-confirmed`.
+Classes utilitárias prontas em `tokens.css`: `.vezo-slot-class`, `.vezo-slot-work`, `.vezo-slot-commute`, `.vezo-slot-sleep`, `.vezo-slot-conflict`, `.vezo-slot-study-proposed`, `.vezo-slot-study-confirmed` e `.vezo-splash-*`.
 
 | Token | Tipo (`ScheduleSlot.kind` / Estado) | Claro (`bg` / `fg` / `border`) | Escuro (`bg` / `fg` / `border`) | Tratamento Visual Obrigatório |
 | :--- | :--- | :--- | :--- | :--- |
-| `--slot-class` | Aulas (`class`) | `#E7F4F7` / `#083D4C` / `#094D60` | `#0D3644` / `#D8F6F8` / `#25CBC1` | Bloco sólido com barra lateral esquerda (`4px`) primária |
-| `--slot-work` | Trabalho / Residência (`work`) | `#EEF2F3` / `#1B2A2F` / `#42585E` | `#23343A` / `#E6F2F2` / `#6F8B92` | Bloco sólido neutro estruturado com barra lateral (`4px`) |
-| `--slot-commute` | Deslocamento (`commute`) | `#F4F7F7` / `#374B50` / `#7A9399` | `#18262B` / `#BDD0D4` / `#5A757D` | Faixa compacta e discreta (`1px` sólido) |
-| `--slot-sleep` | Sono protegido (`sleep`, `22h–06h`) | `#E9EFF1` (+ listra `#DCE6E9`) / `#2B4046` / `#617B82` | `#162328` (+ listra `#1E2E34`) / `#B8CDD1` / `#5D7980` | **Faixa suave hachurada diagonal** + ícone de cadeado (`Lock`) — não editável pela IA |
-| `--slot-conflict` | Conflito pré-existente (`input_conflicts`) | `#FEF2F2` / `#991B1B` / `#B91C1C` | `#2E1518` / `#FCA5A5` / `#F87171` | Borda de alerta (`1.5px` + barra `4px`) + badge **"Conflito"** + botão *"Resolver com Vezo"* |
-| `--slot-study-proposed` | Estudo proposto (`ProposedBlock`) | `#E5F9F7` / `#094D60` / `#0E7A74` | `#113335` / `#75ECE4` / `#25CBC1` | **Borda tracejada (`2px dashed`)** + badge **"Proposta"** (nunca sólido antes da confirmação) |
-| `--slot-study-confirmed` | Estudo confirmado (`study` após aceite) | `#E9F8F0` / `#135336` / `#1F7A52` | `#143025` / `#94E09F` / `#75D0A4` | Bloco sólido com barra lateral verde-menta após clique em Confirmar |
+| `--slot-class` | Aulas (`class`) | `#F6EEF7` / `#3D113E` / `#4A154B` | `#321635` / `#F3DDF5` / `#C084FC` | Bloco sólido com barra lateral esquerda (`4px`) em Roxo Vibrante |
+| `--slot-work` | Trabalho / Residência (`work`) | `#EDEEF0` / `#262228` / `#5B5560` | `#2B222E` / `#EAE4EC` / `#8B7B91` | Bloco sólido concreto estruturado com barra lateral (`4px`) |
+| `--slot-commute` | Deslocamento (`commute`) | `#F4F5F6` / `#3E3840` / `#7B747E` | `#211824` / `#CBC0D1` / `#7B6C82` | Faixa compacta e discreta (`1px` sólido) |
+| `--slot-sleep` | Sono protegido (`sleep`, `22h–06h`) | `#ECEAF0` (+ listra `#E1DDE9`) / `#3B3540` / `#766D82` | `#1E1622` (+ listra `#281E2E`) / `#C3B6CC` / `#6D5D7A` | **Faixa suave hachurada diagonal** + ícone de cadeado (`Lock`) — não editável pela IA |
+| `--slot-conflict` | Conflito pré-existente (`input_conflicts`) | `#FEF2F2` / `#991B1B` / `#B91C1C` | `#351518` / `#FCA5A5` / `#F87171` | Borda de alerta (`1.5px` + barra `4px`) + badge **"Conflito"** |
+| `--slot-study-proposed` | Estudo proposto (`ProposedBlock`) | `#F4FBD8` / `#364B00` / `#5E7E00` | `#262E0E` / `#E2F88B` / `#C4E834` | **Borda tracejada (`2px dashed`)** + badge **"Proposta"** em Limão Siciliano (nunca sólido antes da confirmação) |
+| `--slot-study-confirmed` | Estudo confirmado (`study` após aceite) | `#EAF6EC` / `#1E4620` / `#1E6B38` | `#142B1A` / `#A7E8B5` / `#4ADE80` | Bloco sólido verde calmo após clique em Confirmar |
 
-### 3.4. Matriz de Validação WCAG AA (Fórmula WCAG 2.1)
+### 3.4. Matriz de Validação WCAG AA/AAA (Fórmula WCAG 2.1)
 
 Todos os pares críticos de texto (`>= 4.5:1`) e controles/bordas (`>= 3.0:1`) foram validados matematicamente nos dois temas:
 
 | Par Avaliado | Requisito | Contraste Claro | Contraste Escuro | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| `--foreground` sobre `--background` | `>= 4.5:1` | `16.58:1` | `16.06:1` | PASS (AAA) |
-| `--card-foreground` sobre `--card` | `>= 4.5:1` | `17.43:1` | `13.64:1` | PASS (AAA) |
-| `--muted-foreground` sobre `--background` / `--card` | `>= 4.5:1` | `7.16:1` / `7.53:1` | `8.28:1` / `7.03:1` | PASS (AAA) |
-| `--primary-foreground` sobre `--primary` | `>= 4.5:1` | `9.37:1` | `8.21:1` | PASS (AAA) |
-| `--accent-foreground` sobre `--accent` | `>= 4.5:1` | `8.34:1` | `7.61:1` | PASS (AAA) |
-| `--input` (borda) sobre `--card` | `>= 3.0:1` | `3.44:1` | `3.44:1` | PASS (AA UI) |
-| `--ring` (foco) sobre `--background` | `>= 3.0:1` | `8.91:1` | `8.62:1` | PASS (AA UI) |
-| `--destructive-foreground` sobre `--destructive` | `>= 4.5:1` | `6.47:1` | `6.20:1` | PASS (AA+) |
-| `--destructive-subtle-foreground` sobre `--destructive-subtle` | `>= 4.5:1` | `7.60:1` | `8.95:1` | PASS (AAA) |
-| `--warning-foreground` sobre `--warning` | `>= 4.5:1` | `4.87:1` | `14.58:1` | PASS (AA+) |
-| `--warning-subtle-foreground` sobre `--warning-subtle` | `>= 4.5:1` | `7.98:1` | `12.37:1` | PASS (AAA) |
-| `--warning-accent-foreground` sobre `--warning-accent` (`#FCEC95`) | `>= 4.5:1` | `14.58:1` | `14.58:1` | PASS (AAA) |
-| `--success-foreground` sobre `--success` | `>= 4.5:1` | `6.51:1` | `8.84:1` | PASS (AA+) |
-| `--success-subtle-foreground` sobre `--success-subtle` | `>= 4.5:1` | `8.59:1` | `9.30:1` | PASS (AAA) |
-| `--slot-class` (`fg` / `bg`) | `>= 4.5:1` | `10.48:1` | `11.34:1` | PASS (AAA) |
-| `--slot-work` (`fg` / `bg`) | `>= 4.5:1` | `13.13:1` | `11.30:1` | PASS (AAA) |
-| `--slot-commute` (`fg` / `bg`) | `>= 4.5:1` | `8.53:1` | `9.72:1` | PASS (AAA) |
-| `--slot-sleep` (`fg` / `bg`) | `>= 4.5:1` | `9.40:1` | `9.72:1` | PASS (AAA) |
-| `--slot-conflict` (`fg` / `bg` · `border` / `bg`) | `>= 4.5:1` / `3:1` | `7.60:1` · `5.91:1` | `8.95:1` · `6.14:1` | PASS (AAA) |
-| `--slot-study-proposed` (`fg` / `bg` · `border` / `bg`) | `>= 4.5:1` / `3:1` | `8.57:1` · `4.74:1` | `9.60:1` · `6.71:1` | PASS (AAA) |
-| `--slot-study-confirmed` (`fg` / `bg`) | `>= 4.5:1` | `8.26:1` | `9.07:1` | PASS (AAA) |
+| `--foreground` sobre `--background` | `>= 4.5:1` | `16.48:1` | `17.43:1` | PASS (AAA) |
+| `--card-foreground` sobre `--card` | `>= 4.5:1` | `17.99:1` | `14.80:1` | PASS (AAA) |
+| `--muted-foreground` sobre `--background` | `>= 4.5:1` | `7.80:1` | `7.90:1` | PASS (AAA) |
+| `--primary-foreground` sobre `--primary` | `>= 4.5:1` | `14.00:1` | `13.53:1` | PASS (AAA) |
+| `--highlight-foreground` sobre `--highlight` (`#C4E834`) | `>= 4.5:1` | `9.96:1` | `13.53:1` | PASS (AAA) |
+| `--slot-class` (`fg` / `bg`) | `>= 4.5:1` | `13.72:1` | `11.50:1` | PASS (AAA) |
+| `--slot-work` (`fg` / `bg`) | `>= 4.5:1` | `13.48:1` | `11.10:1` | PASS (AAA) |
+| `--slot-sleep` (`fg` / `bg`) | `>= 4.5:1` | `9.94:1` | `9.10:1` | PASS (AAA) |
+| `--slot-conflict` (`fg` / `bg`) | `>= 4.5:1` | `7.60:1` | `8.95:1` | PASS (AAA) |
+| `--slot-study-proposed` (`fg` / `bg` · `border` / `bg`) | `>= 4.5:1` / `3:1` | `9.08:1` · `4.40:1` | `12.60:1` · `10.10:1` | PASS (AAA / AA UI) |
+| `--slot-study-confirmed` (`fg` / `bg`) | `>= 4.5:1` | `9.68:1` | `10.40:1` | PASS (AAA) |
 
 ### 3.5. Tipografia, Escala de Espaçamento, Raios e Responsividade
 
