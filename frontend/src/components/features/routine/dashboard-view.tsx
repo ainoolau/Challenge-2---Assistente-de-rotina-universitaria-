@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Clock,
   Download,
+  Loader2,
   MessageSquareText,
   Plus,
   RefreshCw,
@@ -484,16 +485,21 @@ function AuthenticatedRoutine({
 
   async function handleExportIcs() {
     setExportingIcs(true);
+    setFeedback(null);
+    let url: string | null = null;
     try {
       const { blob, filename } = await api.schedule.exportIcs();
-      const url = URL.createObjectURL(blob);
+      url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
       link.download = filename ?? "vezo-agenda.ics";
       document.body.appendChild(link);
       link.click();
       link.remove();
-      URL.revokeObjectURL(url);
+      const blobUrl = url;
+      url = null;
+      // Adia o cleanup para navegadores assíncronos (Safari / iOS / Firefox).
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
       setFeedback({
         variant: "success",
         title: "Agenda exportada (.ics)",
@@ -501,6 +507,11 @@ function AuthenticatedRoutine({
           "Importe o arquivo no Google Agenda, Apple Calendar ou Outlook. É uma cópia: mudanças feitas lá não voltam para o Vezo.",
       });
     } catch (err) {
+      if (url) URL.revokeObjectURL(url);
+      if (isApiError(err) && err.kind === "unauthorized") {
+        onSessionExpired();
+        return;
+      }
       setFeedback({
         variant: "warning",
         title: "Não foi possível exportar a agenda",
@@ -712,7 +723,7 @@ function AuthenticatedRoutine({
           ) : null}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             variant="outline"
@@ -731,12 +742,23 @@ function AuthenticatedRoutine({
             size="sm"
             onClick={() => void handleExportIcs()}
             disabled={exportingIcs || schedule.items.length === 0}
-            aria-label="Exportar agenda para Google Agenda, Apple ou Outlook (.ics)"
+            aria-busy={exportingIcs}
+            aria-label={
+              schedule.items.length === 0
+                ? "Exportar agenda (.ics) indisponível: adicione compromissos primeiro"
+                : "Exportar agenda para Google Agenda, Apple ou Outlook (.ics)"
+            }
             title="Exportar agenda (.ics) para Google Agenda, Apple ou Outlook"
-            className="shrink-0"
+            className="shrink-0 pointer-coarse:min-w-11 sm:min-w-0"
           >
-            <Download aria-hidden className={cn(exportingIcs && "animate-pulse")} />
-            <span className="hidden sm:inline">Exportar .ics</span>
+            {exportingIcs ? (
+              <Loader2 aria-hidden className="animate-spin" />
+            ) : (
+              <Download aria-hidden />
+            )}
+            <span className="hidden sm:inline">
+              {exportingIcs ? "Exportando..." : "Exportar .ics"}
+            </span>
           </Button>
           <Button
             type="button"

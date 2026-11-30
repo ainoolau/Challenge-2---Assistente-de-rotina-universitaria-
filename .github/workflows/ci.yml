@@ -70,7 +70,7 @@ jobs:
               API_NOTE="Pendente (tests/test_api.py ainda não criado)"
               if [ -f "tests/test_api.py" ]; then
                 pip install "fastapi>=0.110.0" "httpx>=0.27.0" "python-multipart>=0.0.9" "qdrant-client>=1.8.0"
-                TESTS="$TESTS tests/test_api.py tests/test_ics_export.py"
+                TESTS="$TESTS tests/test_api.py tests/test_ics_export.py tests/test_schedule_sync_and_import.py"
                 API_NOTE="Ativo e validado (tests/test_api.py)"
               fi
               pytest $TESTS -v
@@ -250,7 +250,7 @@ jobs:
                       violacoes.append(f"Arquivo de segredos versionado: {line}")
                   if p.startswith("reports/multiagents/"):
                       violacoes.append(f"Trace privado versionado: {line}")
-                  if p.startswith("data/qdrant/") or p.endswith(".db"):
+                  if p.startswith("data/qdrant/") or p.endswith((".db", ".db-wal", ".db-shm", ".sqlite3")):
                       violacoes.append(f"Banco local versionado: {line}")
 
           summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -353,7 +353,7 @@ jobs:
               $RUNNER lint
               ;;
             typecheck)
-              npx tsc --noEmit
+              $RUNNER typecheck
               ;;
             build)
               $RUNNER build

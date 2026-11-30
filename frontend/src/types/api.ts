@@ -204,11 +204,12 @@ export interface ScheduleListQuery {
 }
 
 /** Query de `GET /schedule/export.ics` (TASK-F4-06). Sem horizonte = agenda inteira. */
-export interface ScheduleExportQuery {
-  horizon_start?: IsoDateTime;
-  horizon_end?: IsoDateTime;
+export type ScheduleExportQuery = (
+  | { horizon_start?: undefined; horizon_end?: undefined }
+  | { horizon_start: IsoDateTime; horizon_end: IsoDateTime }
+) & {
   include_sleep?: boolean;
-}
+};
 
 export interface OptimizeScheduleRequest {
   horizon: Interval;

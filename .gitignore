@@ -46,10 +46,12 @@ uploads/
 models/
 *.bin
 *.pt
+*.pth
+*.gguf
 *.onnx
 *.safetensors
 
-# Ignorar mídias pesadas fora de samples
+# Ignorar mídias pesadas fora de data/samples e figuras do portal
 *.mp3
 *.wav
 *.ogg
@@ -65,6 +67,8 @@ models/
 !data/samples/*.png
 !data/samples/*.jpg
 !data/samples/*.jpeg
+!data/samples/*.pdf
+!docs/assets/figuras/*.png
 
 # Build artifacts & Egg-info
 *.egg-info/
@@ -74,25 +78,8 @@ build/
 dist/
 .eggs/
 
-# Amostras de dados sensíveis e áudios
-/data/samples/*
-!/data/samples/.gitkeep
-!data/samples/*.pdf
-*.wav
-*.mp3
-*.m4a
-*.ogg
-*.png
-*.jpg
-*.jpeg
-
-# Pesos de modelos locais (TASK-06)
-models/
-
 # Traces multiagentes podem conter evidências e agendas privadas
 reports/multiagents/
 
 # Build local do Portal MkDocs (publicado via GitHub Actions)
 site/
-!docs/assets/figuras/*.png
-

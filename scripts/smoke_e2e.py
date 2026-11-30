@@ -1,10 +1,11 @@
-"""Smoke test ponta a ponta da stack integrada do Vezo (TASK-F5-02).
+"""Smoke test ponta a ponta da stack integrada do Vezo (TASK-F5-02 / F4-06).
 
 Valida, usando apenas biblioteca padrão do Python (sem exibir segredos ou tokens):
 1. Saúde da API FastAPI (/health), Qdrant (/readyz), MLflow (/health) e conectividade real API -> Qdrant
 2. Criação de sessão persistente com cookie HttpOnly verificado no cabeçalho Set-Cookie
 3. CRUD de agenda (POST /schedule) + trava determinística de sono protegido (HTTP 409)
 4. Geração e rejeição explícita de proposta de otimização (requires_confirmation=True)
+5. Exportação iCalendar (.ics, RFC 5545 com CRLF) em GET /schedule/export.ics
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -200,14 +202,21 @@ def run_smoke(
     code, _me_body, _ = _request_json(opener, "GET", f"{base}/sessions/me")
     checks.append(("Sessão GET /sessions/me", code == 200, f"status={code}"))
 
+    # Datas dinâmicas no futuro (amanhã em America/Sao_Paulo -03:00) para nunca expirar
+    brt = timezone(timedelta(hours=-3))
+    target_day = (datetime.now(brt) + timedelta(days=1)).date()
+    next_day = target_day + timedelta(days=1)
+    day_str = target_day.isoformat()
+    next_day_str = next_day.isoformat()
+
     # 3. Criar compromisso fixo válido
     code, _item_body, _ = _request_json(
         opener,
         "POST",
         f"{base}/schedule",
         {
-            "start": "2026-12-01T08:00:00-03:00",
-            "end": "2026-12-01T12:00:00-03:00",
+            "start": f"{day_str}T08:00:00-03:00",
+            "end": f"{day_str}T12:00:00-03:00",
             "label": "Residência em IA (Smoke Test)",
             "kind": "work",
             "fixed": True,
@@ -221,8 +230,8 @@ def run_smoke(
         "POST",
         f"{base}/schedule",
         {
-            "start": "2026-12-01T23:00:00-03:00",
-            "end": "2026-12-02T01:00:00-03:00",
+            "start": f"{day_str}T23:00:00-03:00",
+            "end": f"{next_day_str}T01:00:00-03:00",
             "label": "Invasão de sono (deve bloquear)",
             "kind": "study",
             "fixed": False,
@@ -237,15 +246,15 @@ def run_smoke(
         f"{base}/schedule/optimize",
         {
             "horizon": {
-                "start": "2026-12-01T06:00:00-03:00",
-                "end": "2026-12-01T22:00:00-03:00",
+                "start": f"{day_str}T06:00:00-03:00",
+                "end": f"{day_str}T22:00:00-03:00",
             },
             "study_goals": [
                 {
                     "goal_id": "smoke-goal-1",
                     "title": "Revisão Econometria",
                     "duration_minutes": 60,
-                    "deadline": "2026-12-01T20:00:00-03:00",
+                    "deadline": f"{day_str}T20:00:00-03:00",
                     "priority": 4,
                 }
             ],
@@ -278,6 +287,7 @@ def run_smoke(
     ics_ok = (
         code == 200
         and "text/calendar" in content_type.lower()
+        and "\r\n" in ics_text
         and "BEGIN:VCALENDAR" in ics_text
         and "BEGIN:VEVENT" in ics_text
         and "END:VCALENDAR" in ics_text
