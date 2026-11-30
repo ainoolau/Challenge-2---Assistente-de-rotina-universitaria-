@@ -1,7 +1,7 @@
 # DESIGN — Diretrizes de UX, Interface e Sistema Visual do Vezo
 
 > **Interface Oficial:** PWA responsivo em **Next.js / React + Tailwind CSS + shadcn/ui** (`frontend/`)
-> **Status da Identidade Visual:** **Consolidada (`TASK-F1-03` / `#46`)** — paleta oficial da marca Vezo codificada em [`frontend/src/styles/tokens.css`](../frontend/src/styles/tokens.css) e [`frontend/src/app/globals.css`](../frontend/src/app/globals.css), com preview interativo em [`docs/design_tokens_preview.html`](design_tokens_preview.html) e guia visual anexado à Issue/PR `#46`.
+> **Status da Identidade Visual:** **Consolidada (`TASK-F1-03` / `#46`)** — paleta oficial da marca Vezo codificada em [`frontend/src/styles/tokens.css`](https://github.com/ainoolau/Challenge-2---Assistente-de-rotina-universitaria-/blob/develop/frontend/src/styles/tokens.css) e [`frontend/src/app/globals.css`](https://github.com/ainoolau/Challenge-2---Assistente-de-rotina-universitaria-/blob/develop/frontend/src/app/globals.css), com preview interativo em [`docs/design_tokens_preview.html`](design_tokens_preview.html) e guia visual anexado à Issue/PR `#46`.
 > **Assinaturas da Marca:** *"Sua rotina, no seu ritmo."* · *"Simplifique seu dia a dia."*
 
 ---
@@ -40,11 +40,11 @@ Para garantir acabamento profissional e autoral na entrega aos mentores:
 
 ## 3. Sistema de Design Tokens e Identidade Oficial do Vezo
 
-Todos os componentes em `frontend/` devem consumir **exclusivamente tokens semânticos** via CSS variables definidos em [`frontend/src/styles/tokens.css`](../frontend/src/styles/tokens.css) (importado por [`frontend/src/app/globals.css`](../frontend/src/app/globals.css)). **Nunca** espalhar códigos hexadecimais hardcoded nos componentes.
+Todos os componentes em `frontend/` devem consumir **exclusivamente tokens semânticos** via CSS variables definidos em [`frontend/src/styles/tokens.css`](https://github.com/ainoolau/Challenge-2---Assistente-de-rotina-universitaria-/blob/develop/frontend/src/styles/tokens.css) (importado por [`frontend/src/app/globals.css`](https://github.com/ainoolau/Challenge-2---Assistente-de-rotina-universitaria-/blob/develop/frontend/src/app/globals.css)). **Nunca** espalhar códigos hexadecimais hardcoded nos componentes.
 
 ### 3.1. Paleta Oficial da Marca (Regra 60-30-10 Votada pela Equipe)
 
-Paleta oficial consolidada pela equipe (Urbano · Focado · Energético) e codificada em [`frontend/src/styles/tokens.css`](../frontend/src/styles/tokens.css):
+Paleta oficial consolidada pela equipe (Urbano · Focado · Energético) e codificada em [`frontend/src/styles/tokens.css`](https://github.com/ainoolau/Challenge-2---Assistente-de-rotina-universitaria-/blob/develop/frontend/src/styles/tokens.css):
 
 | Proporção / Nome Oficial | Variável Primitiva | Hexadecimal | RGB | Papel na Identidade |
 | :--- | :--- | :--- | :--- | :--- |
