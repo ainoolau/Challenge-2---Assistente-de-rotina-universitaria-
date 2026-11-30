@@ -4,19 +4,21 @@ Gera um `VCALENDAR` somente-leitura a partir dos itens persistidos na sessão, p
 estudante importar no Google Agenda, Apple Calendar ou Outlook. Decisões:
 
 - **Sem dependências novas:** serialização manual seguindo a RFC 5545 (CRLF, escape de
-  TEXT e *line folding* em 75 octetos UTF-8).
+  TEXT, remoção de caracteres de controle ASCII e *line folding* em 75 octetos UTF-8).
 - **Horários em UTC (`...Z`):** evita a necessidade de blocos `VTIMEZONE`; o cliente de
   calendário converte para o fuso local. O fuso IANA da sessão vai em `X-WR-TIMEZONE`.
-- **UIDs estáveis (`<item_id>@vezo`):** reimportar o arquivo atualiza os eventos em vez
-  de duplicá-los na maioria dos clientes.
+- **UIDs estáveis (`<item_id>@vezo` e `sleep-YYYYMMDD@vezo`):** reimportar o arquivo
+  atualiza os eventos em vez de duplicá-los na maioria dos clientes.
 - **LGPD:** nenhum identificador de sessão, token ou dado interno vai para o arquivo —
   apenas título, horário, tipo e modalidade de cada compromisso.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from src.core.schemas import Interval
 
@@ -25,6 +27,10 @@ from .schemas import ScheduleItemResponse
 PRODID = "-//Vezo//Assistente de Rotina Universitaria//PT-BR"
 UID_DOMAIN = "vezo"
 MAX_LINE_OCTETS = 75
+
+# RFC 5545 §3.3.11 proíbe caracteres de controle ASCII (exceto TAB/LF/CR tratados no escape).
+_DISALLOWED_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_HEADER_SAFE_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 KIND_LABELS: dict[str, str] = {
     "class": "Aula",
@@ -43,15 +49,21 @@ MODALITY_LABELS: dict[str, str] = {
 
 
 def escape_text(value: str) -> str:
-    """Escapa um valor TEXT conforme RFC 5545 §3.3.11."""
+    """Escapa um valor TEXT conforme RFC 5545 §3.3.11 removendo controles proibidos."""
+    cleaned = _DISALLOWED_CTRL_RE.sub("", value)
     return (
-        value.replace("\\", "\\\\")
+        cleaned.replace("\\", "\\\\")
         .replace(";", "\\;")
         .replace(",", "\\,")
         .replace("\r\n", "\\n")
         .replace("\n", "\\n")
         .replace("\r", "\\n")
     )
+
+
+def _sanitize_header_token(value: str) -> str:
+    """Remove caracteres de controle/CRLF de valores de propriedade estrutural."""
+    return _HEADER_SAFE_RE.sub("", value)
 
 
 def fold_line(line: str) -> str:
@@ -77,9 +89,21 @@ def fold_line(line: str) -> str:
 
 def format_utc(value: datetime) -> str:
     """Formata `datetime` com fuso como DATE-TIME UTC (`YYYYMMDDTHHMMSSZ`)."""
-    if value.tzinfo is None:
+    if value.utcoffset() is None:
         raise ValueError("Horários exportados precisam de fuso explícito.")
     return value.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _parse_optional_utc(iso_text: str | None) -> str | None:
+    if not iso_text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(iso_text)
+    except ValueError:
+        return None
+    if parsed.utcoffset() is None:
+        return None
+    return format_utc(parsed)
 
 
 def _describe_item(item: ScheduleItemResponse) -> str:
@@ -102,10 +126,11 @@ def _event_lines(
     description: str,
     categories: str,
     transparent: bool = False,
+    last_modified: str | None = None,
 ) -> list[str]:
-    return [
+    lines = [
         "BEGIN:VEVENT",
-        f"UID:{uid}",
+        f"UID:{_sanitize_header_token(uid)}",
         f"DTSTAMP:{stamp}",
         f"DTSTART:{format_utc(start)}",
         f"DTEND:{format_utc(end)}",
@@ -114,8 +139,11 @@ def _event_lines(
         f"CATEGORIES:{escape_text(categories)}",
         f"TRANSP:{'TRANSPARENT' if transparent else 'OPAQUE'}",
         "STATUS:CONFIRMED",
-        "END:VEVENT",
     ]
+    if last_modified is not None:
+        lines.append(f"LAST-MODIFIED:{last_modified}")
+    lines.append("END:VEVENT")
+    return lines
 
 
 def filter_items_in_horizon(
@@ -143,6 +171,8 @@ def build_calendar(
 ) -> str:
     """Monta o conteúdo `.ics` completo (CRLF) a partir dos itens da agenda."""
     stamp = format_utc(now)
+    safe_tz = _sanitize_header_token(timezone_name)
+    zone = ZoneInfo(safe_tz)
     lines: list[str] = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
@@ -150,7 +180,7 @@ def build_calendar(
         "CALSCALE:GREGORIAN",
         "METHOD:PUBLISH",
         f"X-WR-CALNAME:{escape_text(calendar_name)}",
-        f"X-WR-TIMEZONE:{timezone_name}",
+        f"X-WR-TIMEZONE:{safe_tz}",
     ]
     for item in items:
         lines.extend(
@@ -162,12 +192,15 @@ def build_calendar(
                 summary=item.label,
                 description=_describe_item(item),
                 categories=KIND_LABELS.get(item.kind, "Compromisso"),
+                transparent=item.allow_overlap,
+                last_modified=_parse_optional_utc(item.updated_at),
             )
         )
     for sleep in sleep_slots:
+        local_day = sleep.start.astimezone(zone).strftime("%Y%m%d")
         lines.extend(
             _event_lines(
-                uid=f"sleep-{format_utc(sleep.start)}@{UID_DOMAIN}",
+                uid=f"sleep-{local_day}@{UID_DOMAIN}",
                 stamp=stamp,
                 start=sleep.start,
                 end=sleep.end,

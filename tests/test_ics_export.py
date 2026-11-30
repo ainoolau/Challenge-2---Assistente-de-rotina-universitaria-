@@ -37,6 +37,7 @@ def _unfold(raw: str) -> list[str]:
     assert physical[-1] == "", "arquivo deve terminar com CRLF"
     logical: list[str] = []
     for line in physical[:-1]:
+        assert "\r" not in line and "\n" not in line
         assert len(line.encode("utf-8")) <= MAX_LINE_OCTETS, line
         if line.startswith(" "):
             logical[-1] += line[1:]
@@ -95,6 +96,7 @@ def _parse_utc(value: str) -> datetime:
 def test_escape_text_follows_rfc5545():
     assert escape_text("a;b,c\\d\ne") == "a\\;b\\,c\\\\d\\ne"
     assert escape_text("linha\r\noutra") == "linha\\noutra"
+    assert escape_text("ok\x00\x07\x1f\x7ftexto") == "oktexto"
 
 
 def test_fold_line_respects_75_octets_without_breaking_utf8():
@@ -140,6 +142,8 @@ def test_build_calendar_is_deterministic_and_minimal():
     assert event["DTSTART"] == "20261118T220000Z"
     assert event["DTEND"] == "20261119T000000Z"
     assert event["CATEGORIES"] == "Aula"
+    assert event["LAST-MODIFIED"] == "20261117T080000Z"
+    assert event["TRANSP"] == "OPAQUE"
     assert "Híbrido" in event["DESCRIPTION"]
     assert "Compromisso fixo" in event["DESCRIPTION"]
 
@@ -277,22 +281,29 @@ def test_export_horizon_filter_and_validation(client: TestClient):
 def test_export_include_sleep_uses_session_timezone(client: TestClient):
     _new_session(client)
     _add_item(client)
+    horizon_start = datetime(2026, 11, 18, 0, 0, tzinfo=BRT)
+    horizon_end = datetime(2026, 11, 20, 0, 0, tzinfo=BRT)
     resp = client.get(
         "/schedule/export.ics",
         params={
-            "horizon_start": "2026-11-18T00:00:00-03:00",
-            "horizon_end": "2026-11-20T00:00:00-03:00",
+            "horizon_start": horizon_start.isoformat(),
+            "horizon_end": horizon_end.isoformat(),
             "include_sleep": "true",
         },
     )
     assert resp.status_code == 200
     _, events = _parse_events(resp.text)
     sleep_events = [e for e in events if e["CATEGORIES"] == "Sono protegido"]
-    assert sleep_events, "janelas de sono deveriam ser exportadas"
+    # 17->18 (00h-07h no horizonte), 18->19 (23h-07h) e 19->20 (23h-00h): exatamente 3 noites.
+    # Não deve vazar a noite 20->21 (fora do horizonte [18T00, 20T00)).
+    assert len(sleep_events) == 3
     for event in sleep_events:
-        local_start = _parse_utc(event["DTSTART"]).astimezone(BRT)
-        assert local_start.time() in (time(23, 0), time(0, 0))
-        assert event["UID"].startswith("sleep-")
+        start_utc = _parse_utc(event["DTSTART"])
+        end_utc = _parse_utc(event["DTEND"])
+        assert start_utc < horizon_end and horizon_start < end_utc
+        local_start = start_utc.astimezone(BRT)
+        assert local_start.time() == time(23, 0)
+        assert event["UID"] == f"sleep-{local_start.strftime('%Y%m%d')}@vezo"
 
     # Sono nunca coincide com compromissos exportados.
     others = [e for e in events if e["CATEGORIES"] != "Sono protegido"]
@@ -306,6 +317,65 @@ def test_export_include_sleep_uses_session_timezone(client: TestClient):
     without_sleep = client.get("/schedule/export.ics")
     _, plain_events = _parse_events(without_sleep.text)
     assert all(e["CATEGORIES"] != "Sono protegido" for e in plain_events)
+
+
+def test_export_include_sleep_validation_and_root_cors(client: TestClient):
+    # Rota raiz GET / para healthcheck de plataformas Docker (ex.: HF Spaces)
+    root = client.get("/")
+    assert root.status_code == 200
+    assert root.json()["status"] == "ok"
+
+    _new_session(client)
+    # Agenda vazia + include_sleep sem horizonte -> 422 explícito
+    empty_sleep = client.get("/schedule/export.ics", params={"include_sleep": "true"})
+    assert empty_sleep.status_code == 422
+
+    # Horizonte naive (sem fuso) -> 422
+    naive = client.get(
+        "/schedule/export.ics",
+        params={
+            "horizon_start": "2026-11-18T08:00:00",
+            "horizon_end": "2026-11-19T08:00:00",
+        },
+    )
+    assert naive.status_code == 422
+
+    # Agenda > 366 dias + include_sleep sem horizonte -> 422 explícito
+    _add_item(client, label="Início")
+    _add_item(
+        client,
+        start="2028-02-01T10:00:00-03:00",
+        end="2028-02-01T11:00:00-03:00",
+        label="Muito distante",
+    )
+    too_wide = client.get("/schedule/export.ics", params={"include_sleep": "true"})
+    assert too_wide.status_code == 422
+
+    # CORS expõe Content-Disposition para clientes fora do proxy same-origin
+    cors_resp = client.get(
+        "/schedule/export.ics",
+        headers={"Origin": "http://localhost:3000"},
+    )
+    assert cors_resp.status_code == 200
+    exposed = cors_resp.headers.get("access-control-expose-headers", "")
+    assert "Content-Disposition" in exposed
+
+
+def test_ensure_payload_indexes_registers_qdrant_cloud_fields():
+    from qdrant_client import models
+
+    from src.data_pipeline.ingestion import PAYLOAD_INDEX_FIELDS, ensure_payload_indexes
+
+    calls: list[tuple[str, str, object]] = []
+
+    class FakeQdrant:
+        def create_payload_index(self, *, collection_name, field_name, field_schema):
+            calls.append((collection_name, field_name, field_schema))
+
+    ensure_payload_indexes(FakeQdrant(), "vezo_user_private")
+    assert [c[1] for c in calls] == list(PAYLOAD_INDEX_FIELDS)
+    assert all(c[0] == "vezo_user_private" for c in calls)
+    assert all(c[2] == models.PayloadSchemaType.KEYWORD for c in calls)
 
 
 def test_export_isolated_between_sessions(tmp_path: Path):
