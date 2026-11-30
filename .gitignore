@@ -91,3 +91,8 @@ models/
 
 # Traces multiagentes podem conter evidências e agendas privadas
 reports/multiagents/
+
+# Build local do Portal MkDocs (publicado via GitHub Actions)
+site/
+!docs/assets/figuras/*.png
+

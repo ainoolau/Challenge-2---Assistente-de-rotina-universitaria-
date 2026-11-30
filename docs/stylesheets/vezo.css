@@ -1,0 +1,241 @@
+/* ==========================================================================
+ * Vezo Docs — Tema Material alinhado à Paleta Oficial 60-30-10 do PWA
+ *   60% Principal: Cinza Concreto (#F4F5F6)
+ *   30% Secundária: Roxo Vibrante (#4A154B)
+ *   10% Destaque: Limão Siciliano (#C4E834)
+ * ========================================================================== */
+
+:root {
+  --vezo-concrete: #F4F5F6;
+  --vezo-plum: #4A154B;
+  --vezo-plum-dark: #350F36;
+  --vezo-plum-tint: #F4EAF5;
+  --vezo-lime: #C4E834;
+  --vezo-lime-deep: #5E7E00;
+  --vezo-lime-soft: #F4FBD8;
+  --vezo-ink: #1C141D;
+  --vezo-ink-muted: #524A54;
+  --vezo-border: #D5D8DD;
+}
+
+/* Modo Claro (padrão 60-30-10) */
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #4A154B;
+  --md-primary-fg-color--light: #6B236D;
+  --md-primary-fg-color--dark: #350F36;
+  --md-primary-bg-color: #FFFFFF;
+  --md-accent-fg-color: #5E7E00;
+  --md-accent-bg-color: #FFFFFF;
+  --md-default-bg-color: #F4F5F6;
+  --md-default-fg-color: #1C141D;
+  --md-default-fg-color--light: #524A54;
+  --md-typeset-a-color: #4A154B;
+  --md-code-bg-color: #ECEEF0;
+  --md-code-fg-color: #1C141D;
+}
+
+/* Modo Escuro (Ameixa Profundo + Limão Siciliano) */
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #241626;
+  --md-primary-fg-color--light: #3A1B3D;
+  --md-primary-fg-color--dark: #160D17;
+  --md-primary-bg-color: #F4F5F6;
+  --md-accent-fg-color: #C4E834;
+  --md-accent-bg-color: #160D17;
+  --md-default-bg-color: #160D17;
+  --md-default-fg-color: #F4F5F6;
+  --md-default-fg-color--light: #B8A8BC;
+  --md-typeset-a-color: #C4E834;
+  --md-code-bg-color: #241626;
+  --md-code-fg-color: #F4F5F6;
+  --md-typeset-table-color: #3E2A42;
+}
+
+/* Barra superior e abas com destaque sutil Limão Siciliano na aba ativa */
+.md-header {
+  box-shadow: 0 2px 10px rgba(28, 20, 29, 0.14);
+}
+
+.md-tabs {
+  background-color: var(--md-primary-fg-color--dark);
+  border-bottom: 2px solid rgba(196, 232, 52, 0.25);
+}
+
+.md-tabs__link--active,
+.md-tabs__link:hover {
+  color: #C4E834;
+}
+
+/* Superfície limpa para o conteúdo principal no modo claro */
+[data-md-color-scheme="default"] .md-content__inner {
+  background-color: #FFFFFF;
+  border: 1px solid #E2E4E9;
+  border-radius: 12px;
+  padding: 1.8rem 2rem;
+  margin-top: 1rem;
+  margin-bottom: 1.5rem;
+  box-shadow: 0 2px 8px rgba(28, 20, 29, 0.04);
+}
+
+[data-md-color-scheme="slate"] .md-content__inner {
+  background-color: #1E1320;
+  border: 1px solid #3E2A42;
+  border-radius: 12px;
+  padding: 1.8rem 2rem;
+  margin-top: 1rem;
+  margin-bottom: 1.5rem;
+}
+
+/* Hero Banner na página inicial (sóbrio, sem gradiente genérico) */
+.vezo-hero {
+  background-color: #4A154B;
+  color: #FFFFFF;
+  border-radius: 12px;
+  padding: 2rem 2.2rem;
+  margin-bottom: 1.75rem;
+  border-left: 6px solid #C4E834;
+}
+
+.vezo-hero h1,
+.vezo-hero h2 {
+  color: #FFFFFF !important;
+  margin-top: 0 !important;
+  margin-bottom: 0.5rem !important;
+  font-weight: 700;
+}
+
+.vezo-hero p {
+  color: #EFE5F0;
+  font-size: 0.95rem;
+  margin-bottom: 1.1rem;
+  max-width: 68ch;
+}
+
+.vezo-badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.85rem;
+}
+
+.vezo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.22rem 0.7rem;
+  border-radius: 9999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.vezo-pill--lime {
+  background-color: #C4E834;
+  color: #1C141D;
+}
+
+.vezo-pill--outline {
+  background-color: rgba(255, 255, 255, 0.12);
+  color: #FFFFFF;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+}
+
+/* Grid de KPIs / Métricas */
+.vezo-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 0.9rem;
+  margin: 1.25rem 0 1.75rem 0;
+}
+
+.vezo-kpi {
+  border-radius: 10px;
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--vezo-border);
+  border-top: 4px solid #4A154B;
+  background-color: #F9FAFB;
+}
+
+[data-md-color-scheme="slate"] .vezo-kpi {
+  border-color: #3E2A42;
+  border-top-color: #C4E834;
+  background-color: #241626;
+}
+
+.vezo-kpi__value {
+  font-size: 1.55rem;
+  font-weight: 800;
+  line-height: 1.15;
+  color: #4A154B;
+  font-family: "JetBrains Mono", monospace;
+}
+
+[data-md-color-scheme="slate"] .vezo-kpi__value {
+  color: #C4E834;
+}
+
+.vezo-kpi__label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  margin-top: 0.3rem;
+}
+
+.vezo-kpi__detail {
+  font-size: 0.72rem;
+  opacity: 0.78;
+  margin-top: 0.18rem;
+}
+
+/* Figuras de evidências */
+.md-typeset figure {
+  margin: 1.4rem 0;
+  padding: 0.75rem;
+  border-radius: 10px;
+  border: 1px solid #E2E4E9;
+  background-color: #FAFAFB;
+}
+
+[data-md-color-scheme="slate"] .md-typeset figure {
+  border-color: #3E2A42;
+  background-color: #241626;
+}
+
+.md-typeset figure img {
+  border-radius: 6px;
+}
+
+.md-typeset figcaption {
+  font-size: 0.78rem;
+  margin-top: 0.5rem;
+  opacity: 0.85;
+}
+
+/* Tabelas mais legíveis */
+.md-typeset table:not([class]) {
+  border-radius: 8px;
+  overflow: hidden;
+  font-size: 0.82rem;
+}
+
+.md-typeset table:not([class]) th {
+  background-color: #4A154B;
+  color: #FFFFFF;
+}
+
+[data-md-color-scheme="slate"] .md-typeset table:not([class]) th {
+  background-color: #351438;
+  color: #F4F5F6;
+}
+
+/* Ajuste responsivo no mobile */
+@media screen and (max-width: 76.1875em) {
+  [data-md-color-scheme="default"] .md-content__inner,
+  [data-md-color-scheme="slate"] .md-content__inner {
+    padding: 1.1rem 1rem;
+    margin-top: 0.5rem;
+  }
+
+  .vezo-hero {
+    padding: 1.35rem 1.25rem;
+  }
+}

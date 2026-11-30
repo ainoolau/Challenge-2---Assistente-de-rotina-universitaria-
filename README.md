@@ -2,6 +2,8 @@
 
 Assistente inteligente para universitários em multijornada (aulas, residência/trabalho, pesquisa, projetos e estudo autônomo), combinando **RAG multimodal fundamentado**, **orquestração multiagentes**, **motor determinístico de agenda** (com sono protegido e confirmação explícita) e **observabilidade MLOps**.
 
+> **Portal de Documentação & Evidências (GitHub Pages):** [ainoolau.github.io/Challenge-2---Assistente-de-rotina-universitaria-](https://ainoolau.github.io/Challenge-2---Assistente-de-rotina-universitaria-/) — guias de estudo, jornada do projeto, gráficos de benchmark e referência técnica gerados via **MkDocs Material** (`mkdocs serve` localmente).
+
 ## Stack Principal
 
 - **Linguagem & Runtime:** Python `3.11.x` (`>=3.11,<3.12`)
