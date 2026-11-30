@@ -203,6 +203,13 @@ export interface ScheduleListQuery {
   horizon_end: IsoDateTime;
 }
 
+/** Query de `GET /schedule/export.ics` (TASK-F4-06). Sem horizonte = agenda inteira. */
+export interface ScheduleExportQuery {
+  horizon_start?: IsoDateTime;
+  horizon_end?: IsoDateTime;
+  include_sleep?: boolean;
+}
+
 export interface OptimizeScheduleRequest {
   horizon: Interval;
   /** 1 a 50 metas. */

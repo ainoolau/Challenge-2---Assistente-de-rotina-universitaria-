@@ -75,7 +75,7 @@ Todas as 5 trilhas abaixo estão priorizadas para execução imediata rumo à en
 
 ## 3. Backlog Plus / Pós-MVP e Cortes Documentados (Ver `docs/MEMORY.md#M-09`)
 
-- [ ] `P2-01` (`#70` / `TASK-F4-06`): Exportação e importação de agenda em formato `.ics` (`P2` — somente se sobrar tempo após Deploy Público `#83` e Entrega Final `#85`).
+- [x] `P2-01` (`#70` / `TASK-F4-06`): Exportação de agenda em formato `.ics` (RFC 5545, `GET /schedule/export.ics`, botão no dashboard PWA e testes de integração em `tests/test_ics_export.py` + `scripts/smoke_e2e.py`).
 - [ ] `P2-02`: Integração com Google Calendar (OAuth + sincronização somente após confirmação).
 - [ ] `P2-03` (`#16` / `TASK-F3-02` — ver `M-04`): Novos testes de fine-tuning de embeddings (pausado/fora do MVP; arquitetura estrutural + reranking alcançou `MRR = 0.9318` sem overfitting).
 - [ ] `P2-04`: Importação assistida de grades horárias direto do SIGAA / upload mobile via câmera.
