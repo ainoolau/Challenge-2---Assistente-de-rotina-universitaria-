@@ -22,12 +22,12 @@ import type {
   PreferencesUpdateRequest,
   ProposalActionResponse,
   ReallocateScheduleRequest,
+  ScheduleExportQuery,
   ScheduleImportActionResponse,
   ScheduleImportProposalResponse,
   ScheduleItemCreate,
   ScheduleItemResponse,
   ScheduleItemUpdate,
-  ScheduleExportQuery,
   ScheduleListQuery,
   ScheduleListResponse,
   ScheduleProposalResponse,
@@ -204,6 +204,22 @@ export async function apiRequest<T>(
  * Usa `fetch` + Blob porque links `<a href>` diretos não passam pelo tratamento
  * de erros nem funcionam com o proxy same-origin em todos os navegadores.
  */
+function parseDownloadFilename(disposition: string): string | null {
+  const utf8Match = /filename\*\s*=\s*UTF-8''([^;\s]+)/i.exec(disposition);
+  const raw = utf8Match
+    ? (() => {
+        try {
+          return decodeURIComponent(utf8Match[1]);
+        } catch {
+          return utf8Match[1];
+        }
+      })()
+    : /filename\s*=\s*"?([^";]+)"?/i.exec(disposition)?.[1];
+  if (!raw) return null;
+  const basename = raw.replaceAll("\\", "/").split("/").pop()?.trim() ?? "";
+  return basename || null;
+}
+
 export async function apiDownload(
   path: string,
   { query, signal }: Pick<RequestOptions, "query" | "signal"> = {},
@@ -222,8 +238,7 @@ export async function apiDownload(
   }
   if (!response.ok) throw await toApiError(response);
   const disposition = response.headers.get("Content-Disposition") ?? "";
-  const match = /filename="?([^";]+)"?/i.exec(disposition);
-  return { blob: await response.blob(), filename: match?.[1] ?? null };
+  return { blob: await response.blob(), filename: parseDownloadFilename(disposition) };
 }
 
 // ---------------------------------------------------------------------------
@@ -313,13 +328,14 @@ export const api = {
         body: { message },
       }),
     /** Exporta a agenda em iCalendar (.ics) para Google Agenda, Apple ou Outlook. */
-    exportIcs: (options: ScheduleExportQuery = {}) =>
+    exportIcs: (options: ScheduleExportQuery = {}, signal?: AbortSignal) =>
       apiDownload("/schedule/export.ics", {
         query: {
           horizon_start: options.horizon_start,
           horizon_end: options.horizon_end,
           include_sleep: options.include_sleep ? "true" : undefined,
         },
+        signal,
       }),
   },
 

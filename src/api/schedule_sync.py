@@ -222,6 +222,10 @@ def delete_schedule_mirror_from_qdrant(
     if not client.collection_exists(collection_name):
         return 0
 
+    from src.data_pipeline.ingestion import ensure_payload_indexes
+
+    ensure_payload_indexes(client, collection_name)
+
     scroll_filter = models.Filter(
         must=[
             models.FieldCondition(

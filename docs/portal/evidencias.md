@@ -39,12 +39,12 @@ Todas as execuções seguiram o **Golden Set oficial v1.0.0** (`tests/benchmark_
 
 <figure markdown="span">
   ![Comparativo de consumo de tokens entre cenários](../assets/figuras/grafico2_consumo_tokens.png)
-  <figcaption><strong>Figura 2 — Consumo de tokens entre os cenários:</strong> o RAG adiciona contexto no prompt (tokens de entrada) para eliminar alucinações, enquanto o Guardrail evita desperdício de geração em consultas fora do escopo (0 tokens na GS-12).</figcaption>
+  <figcaption><strong>Figura 2 — Consumo de tokens entre os cenários:</strong> o RAG adiciona contexto no prompt (tokens de entrada) para eliminar alucinações, enquanto o Guardrail evita desperdício de geração em consultas fora do escopo (0 tokens na GS-12). <em>Nota: no gráfico original da Sprint 3, o Zero-Shot aparece rotulado como "Cenário 2" no eixo X, correspondendo ao Cenário 1 da tabela acima.</em></figcaption>
 </figure>
 
 <figure markdown="span">
   ![Latência média por cenário](../assets/figuras/grafico3_latencia_media.png)
-  <figcaption><strong>Figura 3 — Latência média de ponta a ponta:</strong> o custo de busca vetorial no Qdrant é mínimo (~25–50 ms); quase toda a latência vem da geração no LLM, que posteriormente foi otimizada no chat para ~4,5 s (PR #110).</figcaption>
+  <figcaption><strong>Figura 3 — Latência média de ponta a ponta (Sprint 3):</strong> no script original da Sprint 3, a parcela <code>Ret</code> incluía overhead de carregamento/encoding em CPU a cada execução; já em serviço contínuo (API FastAPI com modelo em memória, medido em <code>evaluate_rag.py</code>), a busca vetorial pura leva apenas ~25–50 ms e o chat multiagente otimizado responde em ~4,5 s (PR #110).</figcaption>
 </figure>
 
 ---

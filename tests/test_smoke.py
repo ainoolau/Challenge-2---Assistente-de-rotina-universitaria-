@@ -168,7 +168,7 @@ def _install_fake_stack(
             if method == "GET" and url.endswith("/sessions/me"):
                 return _InMemoryHTTPResponse(url, 200, {"session_id": "sess-1"})
             if method == "POST" and url.endswith("/schedule"):
-                if str(body.get("start", "")).startswith("2026-12-01T23:"):
+                if "T23:" in str(body.get("start", "")):
                     return _InMemoryHTTPResponse(url, 409, {"detail": "sono protegido"})
                 return _InMemoryHTTPResponse(url, 201, {"item_id": "itm-1"})
             if method == "POST" and url.endswith("/schedule/optimize"):

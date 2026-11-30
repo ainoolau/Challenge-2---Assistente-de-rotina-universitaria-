@@ -19,10 +19,9 @@ on:
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 
+# Princípio do menor privilégio: escrita de Pages fica restrita apenas ao job `deploy`.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: "pages-vezo-docs"
@@ -57,23 +56,33 @@ jobs:
         run: |
           echo "### Portal de Documentação — MkDocs Material" >> "$GITHUB_STEP_SUMMARY"
           echo "- Status: **PASS** (\`mkdocs build --strict\`)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Páginas geradas em \`site/\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Branch: \`${{ github.ref_name }}\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Configurar GitHub Pages
-        if: github.event_name != 'pull_request'
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/develop')
         uses: actions/configure-pages@v5
 
       - name: Enviar artefato para GitHub Pages
-        if: github.event_name != 'pull_request'
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/develop')
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
 
   deploy:
     name: Publicar no GitHub Pages
-    if: github.event_name != 'pull_request'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/develop')
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

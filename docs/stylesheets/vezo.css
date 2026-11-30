@@ -18,37 +18,51 @@
   --vezo-border: #D5D8DD;
 }
 
-/* Modo Claro (padrão 60-30-10) */
+/* Modo Claro (padrão 60-30-10 — contraste WCAG AA >= 4.5:1 em textos/hovers) */
 [data-md-color-scheme="default"] {
-  --md-primary-fg-color: #4A154B;
+  --md-primary-fg-color: var(--vezo-plum);
   --md-primary-fg-color--light: #6B236D;
-  --md-primary-fg-color--dark: #350F36;
+  --md-primary-fg-color--dark: var(--vezo-plum-dark);
   --md-primary-bg-color: #FFFFFF;
-  --md-accent-fg-color: #5E7E00;
+  --md-accent-fg-color: #4E6A00;
+  --md-accent-fg-color--transparent: rgba(78, 106, 0, 0.12);
   --md-accent-bg-color: #FFFFFF;
-  --md-default-bg-color: #F4F5F6;
-  --md-default-fg-color: #1C141D;
-  --md-default-fg-color--light: #524A54;
-  --md-typeset-a-color: #4A154B;
+  --md-default-bg-color: var(--vezo-concrete);
+  --md-default-fg-color: var(--vezo-ink);
+  --md-default-fg-color--light: var(--vezo-ink-muted);
+  --md-typeset-a-color: var(--vezo-plum);
   --md-code-bg-color: #ECEEF0;
-  --md-code-fg-color: #1C141D;
+  --md-code-fg-color: var(--vezo-ink);
 }
 
 /* Modo Escuro (Ameixa Profundo + Limão Siciliano) */
 [data-md-color-scheme="slate"] {
-  --md-primary-fg-color: #241626;
-  --md-primary-fg-color--light: #3A1B3D;
+  --md-primary-fg-color: var(--vezo-lime);
+  --md-primary-fg-color--light: #D7F268;
   --md-primary-fg-color--dark: #160D17;
-  --md-primary-bg-color: #F4F5F6;
-  --md-accent-fg-color: #C4E834;
+  --md-primary-bg-color: #160D17;
+  --md-accent-fg-color: var(--vezo-lime);
+  --md-accent-fg-color--transparent: rgba(196, 232, 52, 0.14);
   --md-accent-bg-color: #160D17;
   --md-default-bg-color: #160D17;
-  --md-default-fg-color: #F4F5F6;
+  --md-default-fg-color: var(--vezo-concrete);
   --md-default-fg-color--light: #B8A8BC;
-  --md-typeset-a-color: #C4E834;
+  --md-typeset-a-color: var(--vezo-lime);
   --md-code-bg-color: #241626;
-  --md-code-fg-color: #F4F5F6;
+  --md-code-fg-color: var(--vezo-concrete);
   --md-typeset-table-color: #3E2A42;
+}
+
+/* Cabeçalho ameixa escuro no modo slate mantendo alto contraste em textos/botões */
+[data-md-color-scheme="slate"] .md-header {
+  background-color: #241626;
+  color: var(--vezo-concrete);
+}
+
+[data-md-color-scheme="slate"] .md-header__button,
+[data-md-color-scheme="slate"] .md-header__title,
+[data-md-color-scheme="slate"] .md-tabs__link {
+  color: var(--vezo-concrete);
 }
 
 /* Barra superior e abas com destaque sutil Limão Siciliano na aba ativa */
@@ -62,8 +76,9 @@
 }
 
 .md-tabs__link--active,
-.md-tabs__link:hover {
-  color: #C4E834;
+.md-tabs__link:hover,
+.md-tabs__link:focus-visible {
+  color: var(--vezo-lime) !important;
 }
 
 /* Superfície limpa para o conteúdo principal no modo claro */

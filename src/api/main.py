@@ -302,11 +302,23 @@ def create_app(
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Content-Disposition"],
     )
 
     # =========================================================================
     # 1. HEALTH & SESSÕES (TASK-F4-02 #66)
     # =========================================================================
+
+    @app.get("/", tags=["health"])
+    def root() -> dict[str, str]:
+        """Rota raiz leve (200 OK) para healthchecks de plataformas Docker (ex.: HF Spaces)."""
+        return {
+            "service": "vezo-api",
+            "version": "0.1.0",
+            "status": "ok",
+            "health": "/health",
+            "docs": "/docs",
+        }
 
     @app.get("/health", response_model=HealthResponse, tags=["health"])
     def health(store_dep: StoreDep) -> HealthResponse:
@@ -635,21 +647,47 @@ def create_app(
 
         sleep_slots: list[Interval] = []
         if include_sleep:
-            sleep_horizon = horizon
-            if sleep_horizon is None and items:
-                span_start = min(it.start for it in items)
-                span_end = max(it.end for it in items)
-                if span_end - span_start <= timedelta(days=ICS_MAX_HORIZON_DAYS):
-                    sleep_horizon = Interval(start=span_start, end=span_end)
-            if sleep_horizon is not None:
-                sleep_slots = list(
-                    expand_sleep_slots(
-                        horizon=sleep_horizon,
-                        timezone=prefs.timezone,
-                        sleep_start=prefs.sleep_start,
-                        sleep_end=prefs.sleep_end,
+            if horizon is not None:
+                sleep_horizon = horizon
+            else:
+                if not items:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=(
+                            "Informe horizon_start e horizon_end para exportar o sono "
+                            "protegido em uma agenda vazia."
+                        ),
                     )
+                zone = ZoneInfo(prefs.timezone)
+                first_day = min(it.start.astimezone(zone).date() for it in items)
+                last_day = max(it.end.astimezone(zone).date() for it in items)
+                sleep_horizon = Interval(
+                    start=datetime.combine(first_day, time(0, 0), zone),
+                    end=datetime.combine(
+                        last_day + timedelta(days=1), time(0, 0), zone
+                    ),
                 )
+                if sleep_horizon.end - sleep_horizon.start > timedelta(
+                    days=ICS_MAX_HORIZON_DAYS
+                ):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=(
+                            "A agenda cobre mais de "
+                            f"{ICS_MAX_HORIZON_DAYS} dias; informe horizon_start e "
+                            "horizon_end para incluir o sono protegido."
+                        ),
+                    )
+            sleep_slots = [
+                slot
+                for slot in expand_sleep_slots(
+                    horizon=sleep_horizon,
+                    timezone=prefs.timezone,
+                    sleep_start=prefs.sleep_start,
+                    sleep_end=prefs.sleep_end,
+                )
+                if overlaps(slot, sleep_horizon)
+            ]
 
         content = build_calendar(
             items,

@@ -535,6 +535,35 @@ def identificar_tipo(arquivo: Path) -> str:
 # 6 - PIPELINE BATCH IDEMPOTENTE
 
 
+PAYLOAD_INDEX_FIELDS: tuple[str, ...] = ("user_id", "corpus_scope", "source")
+
+
+def ensure_payload_indexes(client: Any, collection_name: str) -> None:
+    """Garante índices KEYWORD exigidos pelo Qdrant Cloud (strict mode) em filtros."""
+    import warnings
+
+    from qdrant_client import models
+
+    create_index = getattr(client, "create_payload_index", None)
+    if create_index is None:
+        return
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message="Payload indexes have no effect in the local Qdrant.*",
+            category=UserWarning,
+        )
+        for field_name in PAYLOAD_INDEX_FIELDS:
+            try:
+                create_index(
+                    collection_name=collection_name,
+                    field_name=field_name,
+                    field_schema=models.PayloadSchemaType.KEYWORD,
+                )
+            except (AttributeError, NotImplementedError):
+                return
+
+
 def _criar_cliente_qdrant(qdrant_url: str | None = None) -> QdrantClient:
     from qdrant_client import QdrantClient
 
@@ -664,6 +693,7 @@ def ingest_files(
                     size=VECTOR_SIZE, distance=models.Distance.COSINE
                 ),
             )
+        ensure_payload_indexes(cliente, collection_name)
 
         for arquivo in lista_arquivos:
             if not arquivo.is_file():
