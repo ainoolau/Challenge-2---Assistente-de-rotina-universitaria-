@@ -7,6 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     HF_HOME=/app/.cache/huggingface \
+    XDG_CACHE_HOME=/app/.cache \
     VEZO_DB_PATH=/data/vezo.db \
     PORT=8000
 
@@ -36,12 +37,19 @@ COPY scripts ./scripts
 COPY data/samples ./data/samples
 
 # Usuário não-root (UID 1000 — compatível com Hugging Face Spaces Docker SDK)
-# e diretórios graváveis para SQLite (/data) e cache de modelos Hugging Face
+# e diretórios graváveis para SQLite (/data) e caches de modelos (HF + Whisper)
 RUN useradd -m -u 1000 --shell /bin/bash vezo && \
-    mkdir -p /data /app/.cache/huggingface && \
+    mkdir -p /data /app/.cache/huggingface /app/.cache/whisper && \
     chown -R vezo:vezo /app /data
 
 USER vezo
+
+# Pré-baixa embeddings multilíngues e Whisper tiny no build para evitar timeout no 1º acesso
+# (ex.: proxy da Vercel). Em builds locais rápidos, use `--build-arg PRELOAD_MODELS=false`.
+ARG PRELOAD_MODELS=true
+RUN if [ "$PRELOAD_MODELS" = "true" ]; then \
+      python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2'); import whisper; whisper.load_model('tiny')"; \
+    fi
 
 EXPOSE 8000 7860
 

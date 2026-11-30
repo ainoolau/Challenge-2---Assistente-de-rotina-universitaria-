@@ -76,8 +76,15 @@ Dentro do seu Space recém-criado, clique na aba **Settings → Variables and se
 | `QDRANT_COLLECTION` | `rotina_estudante_multimodal` | Coleção demo oficial |
 | `VEZO_COOKIE_SECURE` | `true` | Produção em HTTPS |
 | `VEZO_CORS_ORIGINS` | `https://SEU-APP.vercel.app,http://localhost:3000` | Atualize depois de obter a URL da Vercel no Passo 3 |
-| `VEZO_LLM_MIN_CALL_INTERVAL` | `5` | Pacing rápido e seguro na Groq (~4,5 s por resposta) |
+| `VEZO_MLFLOW_ENABLED` | `false` | Evita overhead/tentativas contra `localhost:5000` sem servidor MLflow remoto |
+| `VEZO_LLM_MIN_CALL_INTERVAL` | `1.5` | Mantém respostas bem abaixo do timeout (~25–30s) do proxy da Vercel |
 | `VEZO_ENABLE_RERANKER` | `false` *(ou `true` se quiser ativar o Cross-Encoder nos 16 GB de RAM)* | Comece com `false` para cold start mais rápido; depois teste `true` |
+
+!!! info "Detalhes importantes já blindados para nuvem"
+    - **`QDRANT_URL` sempre com `:6333`:** informe a porta explícita (ex.: `https://...cloud.qdrant.io:6333`) para o healthcheck `GET /health` validar o cluster corretamente.
+    - **Índices do Qdrant Cloud:** a ingestão já cria automaticamente os índices `KEYWORD` (`user_id`, `corpus_scope`, `source`) exigidos pelo modo estrito do Qdrant Cloud.
+    - **Modelos pré-baixados na imagem:** o `Dockerfile` já baixa `paraphrase-multilingual-MiniLM-L12-v2` e `whisper tiny` no build, eliminando o risco de timeout na 1ª consulta.
+    - **Uploads via proxy da Vercel (Hobby):** o proxy da Vercel limita o corpo de requisições a **4,5 MB** — use arquivos de demonstração abaixo desse tamanho ao testar pelo link da Vercel.
 
 ### 2.3. Enviar o código do Vezo para o Space
 
