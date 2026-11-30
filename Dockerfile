@@ -35,14 +35,15 @@ COPY src ./src
 COPY scripts ./scripts
 COPY data/samples ./data/samples
 
-# Usuário não-root e diretórios graváveis para SQLite (/data) e cache de modelos
-RUN useradd --create-home --shell /bin/bash vezo && \
+# Usuário não-root (UID 1000 — compatível com Hugging Face Spaces Docker SDK)
+# e diretórios graváveis para SQLite (/data) e cache de modelos Hugging Face
+RUN useradd -m -u 1000 --shell /bin/bash vezo && \
     mkdir -p /data /app/.cache/huggingface && \
     chown -R vezo:vezo /app /data
 
 USER vezo
 
-EXPOSE 8000
+EXPOSE 8000 7860
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=5 \
     CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.getenv(\"PORT\", \"8000\")}/health', timeout=3)"

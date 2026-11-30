@@ -103,4 +103,4 @@ flowchart LR
 | **LLM** | **Groq Cloud** | Inferência ultrarrápida do `openai/gpt-oss-20b`, com pacing já embutido contra HTTP 429. | Configurar `GROQ_API_KEY` nos **Secrets** do Space (nunca no repositório). |
 
 !!! tip "Guia completo passo a passo para o dia do deploy"
-    O checklist detalhado — incluindo como criar o Space Docker no Hugging Face, variáveis de ambiente exatas, ingestão no Qdrant Cloud e validação pós-deploy — está pronto no repositório em `docs/deploy_mvp.md`.
+    O checklist detalhado — incluindo como criar o Space Docker no Hugging Face, variáveis de ambiente exatas, ingestão no Qdrant Cloud e validação pós-deploy — está pronto em [Guia de Deploy Público do MVP](../deploy_mvp.md).
