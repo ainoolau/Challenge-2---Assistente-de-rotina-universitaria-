@@ -91,6 +91,27 @@ def _request_json(
         return exc.code, body, set_cookies
 
 
+def _request_text(
+    opener: urllib.request.OpenerDirector,
+    url: str,
+    timeout: float = 10.0,
+) -> tuple[int, str, str]:
+    req = urllib.request.Request(
+        url,
+        headers={"Accept": "text/calendar", "User-Agent": "vezo-smoke-test/1.0"},
+        method="GET",
+    )
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            content_type = resp.headers.get("Content-Type", "")
+            return resp.status, raw, content_type
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        content_type = exc.headers.get("Content-Type", "") if exc.headers else ""
+        return exc.code, raw, content_type
+
+
 def _check_http_ok(url: str, timeout: float = 5.0) -> bool:
     req = urllib.request.Request(url, headers={"User-Agent": "vezo-smoke-test/1.0"})
     try:
@@ -251,6 +272,23 @@ def run_smoke(
         checks.append(
             ("Confirmação/Rejeição /proposals/.../reject", rej_ok, f"status={code}")
         )
+
+    # 6. Exportação iCalendar (.ics) RFC 5545
+    code, ics_text, content_type = _request_text(opener, f"{base}/schedule/export.ics")
+    ics_ok = (
+        code == 200
+        and "text/calendar" in content_type.lower()
+        and "BEGIN:VCALENDAR" in ics_text
+        and "BEGIN:VEVENT" in ics_text
+        and "END:VCALENDAR" in ics_text
+    )
+    checks.append(
+        (
+            "Exportação GET /schedule/export.ics",
+            ics_ok,
+            f"status={code}, content_type={content_type or 'none'}",
+        )
+    )
 
     print("=== VEZO SMOKE TEST E2E ===")
     all_ok = True

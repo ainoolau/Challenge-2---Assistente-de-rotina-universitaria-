@@ -62,6 +62,7 @@ from .document_import import (
     extract_schedule_from_document_text,
     read_private_document_text,
 )
+from .ics_export import build_calendar, filter_items_in_horizon
 from .schedule_sync import SCHEDULE_MIRROR_SOURCE, ScheduleMirrorSyncer
 from .schemas import (
     ChatHistoryMessage,
@@ -94,6 +95,8 @@ from .storage import (
     VersionConflictError,
     VezoStore,
 )
+
+ICS_MAX_HORIZON_DAYS = 366
 
 
 def _probe_qdrant_health(timeout: float = 2.0) -> tuple[bool, bool]:
@@ -576,6 +579,92 @@ def create_app(
             )
         store_dep.delete_schedule_item(session.session_id, item_id)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    # =========================================================================
+    # 2A. EXPORTAÇÃO ICALENDAR (.ics) (TASK-F4-06 #70)
+    # =========================================================================
+
+    @app.get(
+        "/schedule/export.ics",
+        tags=["schedule"],
+        response_class=Response,
+        responses={
+            200: {
+                "content": {"text/calendar": {}},
+                "description": "Agenda da sessão em iCalendar (RFC 5545).",
+            }
+        },
+    )
+    def export_schedule_ics(
+        session: SessionDep,
+        store_dep: StoreDep,
+        horizon_start: Annotated[datetime | None, Query()] = None,
+        horizon_end: Annotated[datetime | None, Query()] = None,
+        include_sleep: Annotated[
+            bool,
+            Query(description="Inclui as janelas de sono protegido como eventos."),
+        ] = False,
+    ) -> Response:
+        """Exporta a agenda (somente leitura) para Google Agenda, Apple ou Outlook."""
+        horizon: Interval | None = None
+        if horizon_start is not None or horizon_end is not None:
+            if horizon_start is None or horizon_end is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Informe horizon_start e horizon_end juntos.",
+                )
+            try:
+                horizon = Interval(start=horizon_start, end=horizon_end)
+            except ValidationError as exc:
+                raise HTTPException(
+                    status_code=422, detail=_validation_error_detail(exc)
+                ) from exc
+            if horizon.end - horizon.start > timedelta(days=ICS_MAX_HORIZON_DAYS):
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "Período de exportação muito longo; use no máximo "
+                        f"{ICS_MAX_HORIZON_DAYS} dias."
+                    ),
+                )
+
+        prefs = session.preferences
+        items = filter_items_in_horizon(
+            store_dep.list_schedule_items(session.session_id), horizon
+        )
+
+        sleep_slots: list[Interval] = []
+        if include_sleep:
+            sleep_horizon = horizon
+            if sleep_horizon is None and items:
+                span_start = min(it.start for it in items)
+                span_end = max(it.end for it in items)
+                if span_end - span_start <= timedelta(days=ICS_MAX_HORIZON_DAYS):
+                    sleep_horizon = Interval(start=span_start, end=span_end)
+            if sleep_horizon is not None:
+                sleep_slots = list(
+                    expand_sleep_slots(
+                        horizon=sleep_horizon,
+                        timezone=prefs.timezone,
+                        sleep_start=prefs.sleep_start,
+                        sleep_end=prefs.sleep_end,
+                    )
+                )
+
+        content = build_calendar(
+            items,
+            timezone_name=prefs.timezone,
+            now=clock(),
+            sleep_slots=sleep_slots,
+        )
+        return Response(
+            content=content,
+            media_type="text/calendar; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="vezo-agenda.ics"',
+                "Cache-Control": "no-store",
+            },
+        )
 
     # =========================================================================
     # 2B. METAS DE ESTUDO PERSISTENTES (TASK-F1-07 / TASK-F1-09)

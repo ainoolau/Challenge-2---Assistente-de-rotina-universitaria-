@@ -92,17 +92,19 @@ class _InMemoryHTTPResponse:
         self,
         url: str,
         status: int,
-        payload: dict[str, Any],
+        payload: dict[str, Any] | str,
         *,
         set_cookie: str | None = None,
+        content_type: str = "application/json",
     ) -> None:
         self.url = url
         self.status = status
         self.code = status
         self.msg = "OK"
-        self._body = io.BytesIO(json.dumps(payload).encode("utf-8"))
+        raw = payload if isinstance(payload, str) else json.dumps(payload)
+        self._body = io.BytesIO(raw.encode("utf-8"))
         self.headers = email.message.Message()
-        self.headers["Content-Type"] = "application/json"
+        self.headers["Content-Type"] = content_type
         if set_cookie:
             self.headers["Set-Cookie"] = set_cookie
 
@@ -178,6 +180,17 @@ def _install_fake_stack(
             if method == "POST" and url.endswith("/schedule/proposals/prop-1/reject"):
                 return _InMemoryHTTPResponse(
                     url, 200, {"proposal_id": "prop-1", "status": "rejected"}
+                )
+            if method == "GET" and url.endswith("/schedule/export.ics"):
+                ics = (
+                    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+                    "UID:itm-1@vezo\r\nSUMMARY:Smoke\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+                )
+                return _InMemoryHTTPResponse(
+                    url,
+                    200,
+                    ics,
+                    content_type="text/calendar; charset=utf-8",
                 )
             return _InMemoryHTTPResponse(url, 404, {"detail": "not found"})
 

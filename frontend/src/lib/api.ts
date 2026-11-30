@@ -27,6 +27,7 @@ import type {
   ScheduleItemCreate,
   ScheduleItemResponse,
   ScheduleItemUpdate,
+  ScheduleExportQuery,
   ScheduleListQuery,
   ScheduleListResponse,
   ScheduleProposalResponse,
@@ -198,6 +199,33 @@ export async function apiRequest<T>(
   return (await response.json()) as T;
 }
 
+/**
+ * Baixa um arquivo binário autenticado pelo cookie de sessão (ex.: `.ics`).
+ * Usa `fetch` + Blob porque links `<a href>` diretos não passam pelo tratamento
+ * de erros nem funcionam com o proxy same-origin em todos os navegadores.
+ */
+export async function apiDownload(
+  path: string,
+  { query, signal }: Pick<RequestOptions, "query" | "signal"> = {},
+): Promise<{ blob: Blob; filename: string | null }> {
+  let response: Response;
+  try {
+    response = await fetch(buildUrl(path, query), {
+      method: "GET",
+      signal,
+      credentials: "include",
+      cache: "no-store",
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    throw new ApiError(0, "network", DEFAULT_MESSAGES.network);
+  }
+  if (!response.ok) throw await toApiError(response);
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const match = /filename="?([^";]+)"?/i.exec(disposition);
+  return { blob: await response.blob(), filename: match?.[1] ?? null };
+}
+
 // ---------------------------------------------------------------------------
 // Endpoints (contrato oficial — docs/ARCHITECTURE.md §5.2)
 // ---------------------------------------------------------------------------
@@ -283,6 +311,15 @@ export const api = {
       apiRequest<ScheduleImportProposalResponse>("/schedule/imports/from-message", {
         method: "POST",
         body: { message },
+      }),
+    /** Exporta a agenda em iCalendar (.ics) para Google Agenda, Apple ou Outlook. */
+    exportIcs: (options: ScheduleExportQuery = {}) =>
+      apiDownload("/schedule/export.ics", {
+        query: {
+          horizon_start: options.horizon_start,
+          horizon_end: options.horizon_end,
+          include_sleep: options.include_sleep ? "true" : undefined,
+        },
       }),
   },
 
