@@ -78,6 +78,7 @@ O workflow `.github/workflows/docker-publish.yml` constrói o `Dockerfile` (`PRE
 | `QDRANT_API_KEY` | `<sua-chave-qdrant>` | API Key do Qdrant Cloud |
 | `QDRANT_COLLECTION` | `rotina_estudante_multimodal` | Base demo institucional |
 | `VEZO_COOKIE_SECURE` | `true` | Produção em HTTPS |
+| `VEZO_COOKIE_MAX_AGE` | `2592000` | Opcional: duração do cookie HttpOnly em segundos (padrão: 30 dias) |
 | `VEZO_CORS_ORIGINS` | `https://vezo-iota.vercel.app,http://localhost:3000` | Origem do PWA na Vercel |
 | `VEZO_MLFLOW_ENABLED` | `false` | Evita chamadas locais sem MLflow remoto |
 | `VEZO_LLM_MIN_CALL_INTERVAL` | `1.5` | Pacing otimizado contra HTTP 429 |
@@ -85,6 +86,47 @@ O workflow `.github/workflows/docker-publish.yml` constrói o `Dockerfile` (`PRE
 
 !!! tip "Contorno do erro `AppLogsConfiguration.Destination` no Portal do Azure"
     Se o assistente automático do Portal falhar na criação do `managedEnvironment` com *"Azure Monitor Log Destination is not supported on express environments"*, clique em **Reimplantar → Editar modelo** e remova o bloco `"appLogsConfiguration"` do recurso `Microsoft.App/managedEnvironments` (mantendo `"workloadProfiles"` e `"scale": {"minReplicas": 0, "maxReplicas": 1}`).
+
+### 3.1. Persistência do SQLite (`/data/vezo.db`) com Azure Files (sobrevive ao Scale-to-Zero)
+
+Para que a agenda e a sessão dos alunos **não sejam apagadas** quando o contêiner hiberna (`minReplicas: 0`) ou em novos deploys, monte um **Azure File Share (`Standard_LRS`, 1 GiB — ~US$ 0,03–0,06/mês no Azure for Students)** em `/data`:
+
+1. No Azure CLI (ou Portal → Contas de Armazenamento), crie o File Share e conecte-o ao ambiente do Container App (use os mesmos nomes do seu grupo de recursos/ambiente):
+
+```bash
+# 1) Criar Storage Account Standard_LRS (Brazil South) e File Share de 1 GiB
+az storage account create \
+  --name stvezomvpdata \
+  --resource-group rg-vezo-mvp \
+  --location brazilsouth \
+  --sku Standard_LRS
+
+STORAGE_KEY=$(az storage account keys list \
+  --resource-group rg-vezo-mvp \
+  --account-name stvezomvpdata \
+  --query "[0].value" -o tsv)
+
+az storage share-rm create \
+  --resource-group rg-vezo-mvp \
+  --storage-account stvezomvpdata \
+  --name vezo-data \
+  --quota 1
+
+# 2) Registrar o File Share no Container App Environment (substitua <ENV_NAME>)
+az containerapp env storage set \
+  --name <ENV_NAME> \
+  --resource-group rg-vezo-mvp \
+  --storage-name vezo-data-storage \
+  --azure-file-account-name stvezomvpdata \
+  --azure-file-account-key "$STORAGE_KEY" \
+  --azure-file-share-name vezo-data \
+  --access-mode ReadWrite
+```
+
+2. Monte o volume no Container App `vezo-api` no caminho **`/data`** com **`mountOptions`** contendo **`nobrl`** (obrigatório para SQLite seguro sobre SMB/CIFS no Linux) e `uid=1000,gid=1000` (usuário `vezo` do `Dockerfile`):
+   - `mountOptions`: `uid=1000,gid=1000,dir_mode=0770,file_mode=0770,nobrl,nosharesock,cache=strict`
+   - Mantenha **`Active Revisions Mode = Single`** e **`maxReplicas: 1`** (evita dois contêineres gravando simultaneamente no mesmo arquivo SQLite).
+   - O `VezoStore` (`src/api/storage.py`) já aplica `threading.RLock()`, `PRAGMA journal_mode = DELETE`, `PRAGMA busy_timeout = 15000` e `PRAGMA synchronous = FULL`, garantindo durabilidade sem corrupção sobre Azure Files.
 
 ---
 
@@ -129,6 +171,6 @@ O workflow `.github/workflows/docker-publish.yml` constrói o `Dockerfile` (`PRE
 
 ### 5.3. Checklist rápido antes da apresentação aos mentores
 1. **2 minutos antes:** abra `https://vezo-iota.vercel.app/api/health` e faça 1 pergunta no chat para aquecer a réplica do Azure (`minReplicas: 0`).
-2. **Uploads via Vercel Hobby:** mantenha arquivos de demonstração abaixo de **4,5 MB** (limite de body do proxy serverless da Vercel).
-3. **Sessão limpa:** o SQLite do contêiner é efêmero entre revisões; crie uma sessão de demonstração recém-configurada na manhã da apresentação.
+2. **Limites de upload em produção (alinhados ao teto de 4,5 MB da Vercel Hobby):** TXT até **1 MB**, DOCX até **3 MB**, PDF/imagens/áudio até **4 MB** (PDF máx. 25 páginas; áudio entre 0,8 s e 2 min; cota de 10 arquivos/sessão). Áudios sem fala e fotos sem texto legível são bloqueados com HTTP `422`.
+3. **Persistência da sessão:** com o cookie `HttpOnly` de 30 dias (sliding expiration) e o volume **Azure Files** montado em `/data`, a rotina e as preferências permanecem salvas ao fechar/reabrir o PWA e mesmo após o contêiner hibernar. Para resetar a sessão na demonstração, use **Ajustes → Privacidade e LGPD → Revogar consentimento e apagar meus dados**.
 4. **Plano B local:** mantenha `docker compose -f infra/docker-compose.yml up -d` testado localmente caso o Wi-Fi do evento oscile.
