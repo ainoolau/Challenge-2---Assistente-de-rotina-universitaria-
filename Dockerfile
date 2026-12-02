@@ -44,14 +44,15 @@ RUN useradd -m -u 1000 --shell /bin/bash vezo && \
 
 USER vezo
 
-# Pré-baixa embeddings multilíngues e Whisper tiny no build para evitar timeout no 1º acesso
-# (ex.: proxy da Vercel). Em builds locais rápidos, use `--build-arg PRELOAD_MODELS=false`.
+# Pré-baixa embeddings multilíngues, Cross-Encoder (reranker) e Whisper tiny no build
+# para evitar timeout no 1º acesso (ex.: proxy da Vercel). Em builds locais rápidos,
+# use `--build-arg PRELOAD_MODELS=false`.
 ARG PRELOAD_MODELS=true
 RUN if [ "$PRELOAD_MODELS" = "true" ]; then \
-      python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2'); import whisper; whisper.load_model('tiny')"; \
+      python -c "from sentence_transformers import CrossEncoder, SentenceTransformer; SentenceTransformer('sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2'); CrossEncoder('cross-encoder/mmarco-mMiniLMv2-L12-H384-v1', device='cpu'); import whisper; whisper.load_model('tiny')"; \
     fi
 
-EXPOSE 8000 7860
+EXPOSE 8000 8080
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=5 \
     CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.getenv(\"PORT\", \"8000\")}/health', timeout=3)"
