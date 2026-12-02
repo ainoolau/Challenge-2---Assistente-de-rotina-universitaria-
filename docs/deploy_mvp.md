@@ -1,183 +1,134 @@
-# Guia Passo a Passo de Deploy Público do MVP (`TASK-F5-07`)
+# Guia de Deploy Público do MVP (`TASK-F5-07`)
 
-> **Arquitetura escolhida (100% gratuita):**
-> **Vercel** (PWA Next.js) + **Hugging Face Spaces Docker** (API FastAPI + Embeddings + Multiagentes, com **16 GB RAM / 2 vCPU**) + **Qdrant Cloud** (Banco Vetorial 1 GB) + **Groq Cloud** (LLM `openai/gpt-oss-20b`).
+> **Arquitetura em Produção (100% gratuita via Azure for Students + Free Tiers):**
+> **Vercel** (PWA Next.js + Proxy same-origin `/api/*`) + **Azure Container Apps (`Brazil South`, 2 vCPU / 4 GiB RAM)** (API FastAPI + Embeddings MiniLM + **Cross-Encoder Reranker ativo** + Whisper `tiny` + Multiagentes) + **GitHub Container Registry (`ghcr.io`)** (CI/CD automático via GitHub Actions) + **Qdrant Cloud (`sa-east-1`)** (Banco Vetorial 1 GB) + **Groq Cloud** (LLM `openai/gpt-oss-20b`).
 
-Este guia foi escrito para quem já conhece a **Vercel**, mas vai usar **Qdrant Cloud** e **Hugging Face Spaces** pela primeira vez. Seguindo os 4 passos na ordem, o deploy fica no ar em cerca de **25–35 minutos**.
-
----
-
-## 0. Por que Hugging Face Spaces (e não Render/Railway Free)?
-
-O backend do Vezo carrega **PyTorch + `paraphrase-multilingual-MiniLM-L12-v2`** (e opcionalmente Whisper e Cross-Encoder). Isso consome ~700 MB a 1,3 GB de RAM — o que derruba serviços gratuitos limitados a 512 MB (OOM / erro 502).
-
-No **Hugging Face Spaces (Docker SDK — CPU Basic)**:
-
-- **RAM:** `16 GB` (sobra memória até para ligar o Reranking `VEZO_ENABLE_RERANKER=true`!)
-- **CPU:** `2 vCPUs`
-- **Disco efêmero:** `50 GB` (suficiente para imagem Docker + cache dos modelos, mas **zera** quando o Space reinicia — por isso a base vetorial fica no **Qdrant Cloud**).
-- **Funcionamento:** o Space funciona igual a um repositório Git com um `Dockerfile` na raiz e um `README.md` com um cabeçalho YAML dizendo `sdk: docker`. Quando você dá `git push` no Space, ele faz `docker build` e sobe seu servidor automaticamente em `https://<seu-usuario>-<nome-do-space>.hf.space`!
-
-!!! warning "Atenção ao modo *Sleep* do plano gratuito"
-    Spaces gratuitos hibernam após **48 horas sem acesso**. Quando alguém acessa de novo, ele acorda sozinho em ~30–60s. **Antes da apresentação aos mentores**, abra `https://<seu-space>.hf.space/health` 2 minutos antes para deixar tudo acordado e aquecido!
+- **URL Pública do PWA (Vercel):** `https://vezo-iota.vercel.app/`
+- **Healthcheck via Proxy Same-Origin:** `https://vezo-iota.vercel.app/api/health`
+- **API Direta (Azure Container Apps — Brazil South):** `https://vezo-api.bluepond-e78cd2bf.brazilsouth.azurecontainerapps.io/health`
+- **Imagem Docker Publicada (GHCR):** `ghcr.io/ainoolau/vezo-api:latest`
 
 ---
 
-## Passo 1 — Criar o Banco Vetorial no Qdrant Cloud (~5 min)
+## 0. Por que Azure Container Apps + GHCR (e não PaaS de 512 MB)?
 
-1. Acesse [cloud.qdrant.io](https://cloud.qdrant.io/) e crie uma conta gratuita (pode usar login com GitHub).
-2. Clique em **Create Cluster** e escolha o plano **Free Forever** (1 GB RAM / 4 GB disco, região `us-east` ou a mais próxima disponível).
-3. Ao final, copie e guarde em local seguro (nunca no Git!):
-   - **`QDRANT_URL`** (ex.: `https://xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx.us-east4-0.gcp.cloud.qdrant.io:6333`)
-   - **`QDRANT_API_KEY`** (chave gerada na criação do cluster)
-4. **Popule a base demo oficial (25 documentos, 265 chunks)** rodando uma única vez do seu computador (com o `.venv` ativo):
+O backend do Vezo executa **PyTorch CPU + `paraphrase-multilingual-MiniLM-L12-v2` + Cross-Encoder Reranker (`mmarco-mMiniLMv2-L12-H384-v1`) + Whisper `tiny` + Tesseract OCR**. Esse conjunto exige ~1,2–2,2 GB de RAM em runtime — derrubando planos gratuitos limitados a 512 MB (erro OOM / 502).
+
+Com **Azure for Students (US$ 100/ano sem cartão via e-mail institucional UnB)** + **Azure Container Apps (plano Consumption)**:
+
+- **RAM & CPU sob medida:** **`2 vCPU` / `4 GiB RAM`** — roda **100% do pipeline intacto**, incluindo **`VEZO_ENABLE_RERANKER=true`** (Cross-Encoder ativo na mão dos mentores!).
+- **Região `Brazil South` (São Paulo):** baixíssima latência ponta a ponta ao lado do cluster **Qdrant Cloud (`sa-east-1`)**.
+- **Scale-to-Zero (`minReplicas: 0`, `maxReplicas: 1`):** o contêiner hiberna automaticamente quando ocioso, consumindo quase zero crédito.
+- **CI/CD gratuito via GHCR (`.github/workflows/docker-publish.yml`):** o GitHub Actions constrói o `Dockerfile` (`linux/amd64`, pré-baixando os 3 modelos no build) e publica em `ghcr.io/ainoolau/vezo-api:latest` sem custo de Azure Container Registry (ACR).
+
+!!! warning "Atenção ao *Cold Start* do Scale-to-Zero"
+    Como `minReplicas: 0`, após alguns minutos sem tráfego a primeira requisição acorda o contêiner em ~15–25s (os modelos já estão embutidos na imagem Docker, evitando download em runtime). **2 minutos antes de apresentar aos mentores**, abra `https://vezo-iota.vercel.app/api/health` para aquecer a instância!
+
+---
+
+## Passo 1 — Banco Vetorial no Qdrant Cloud (`sa-east-1`)
+
+1. Crie um cluster **Free Forever** (1 GB RAM / 4 GB disco) em [cloud.qdrant.io](https://cloud.qdrant.io/) na região mais próxima (`sa-east-1`).
+2. Guarde em local seguro (nunca versionar no Git):
+   - **`QDRANT_URL`** (ex.: `https://<seu-cluster>.sa-east-1-0.aws.cloud.qdrant.io:443`)
+   - **`QDRANT_API_KEY`**
+3. Popule a base demo oficial (25 documentos multimodais curados, ~264 chunks) uma única vez:
 
 ```powershell
 # PowerShell (Windows) — substitua pelos seus valores reais
-$env:QDRANT_URL="https://SEU-CLUSTER.cloud.qdrant.io:6333"
+$env:QDRANT_URL="https://SEU-CLUSTER.cloud.qdrant.io:443"
 $env:QDRANT_API_KEY="SUA-CHAVE-QDRANT"
 .\.venv\Scripts\python.exe -m src.data_pipeline.ingestion
 ```
 
-5. Confirme no painel do Qdrant Cloud que a coleção **`rotina_estudante_multimodal`** apareceu com ~**265 pontos** e dimensão **384 (Cosine)**.
+4. Confirme no painel do Qdrant Cloud que a coleção **`rotina_estudante_multimodal`** foi criada com dimensão **384 (`Cosine`)** e índices `KEYWORD` (`user_id`, `corpus_scope`, `source`).
+   - **Coleção privada (`vezo_user_private`):** não precisa criar manualmente — o backend cria automaticamente no primeiro upload ou sincronização de agenda de qualquer usuário, com isolamento estrito por `user_id` (LGPD).
 
 ---
 
-## Passo 2 — Subir o Backend Docker no Hugging Face Spaces (~15 min)
+## Passo 2 — Publicação Automática da Imagem Docker no GHCR
 
-### 2.1. Criar o Space no Hugging Face
+O workflow `.github/workflows/docker-publish.yml` constrói o `Dockerfile` (`PRELOAD_MODELS=true`, pré-carregando Embeddings MiniLM, Cross-Encoder Reranker e Whisper `tiny`) em `linux/amd64` e publica em:
 
-1. Crie uma conta (ou faça login) em [huggingface.co](https://huggingface.co/).
-2. Clique em **+ New → Space** (`huggingface.co/new-space`):
-   - **Space name:** `vezo-api` (ou nome de sua preferência)
-   - **License:** `mit`
-   - **Select the Space SDK:** escolha **Docker** → template **Blank**
-   - **Space hardware:** `CPU basic · 2 vCPU · 16 GB RAM · Free`
-   - **Visibility:** **Public** (necessário para o proxy da Vercel conseguir acessar sem token extra)
-3. Clique em **Create Space**.
+- `ghcr.io/ainoolau/vezo-api:latest`
+- `ghcr.io/ainoolau/vezo-api:<git-sha>`
 
-### 2.2. Configurar Secrets e Variáveis no Space
+> **Configuração única no GitHub Packages:** após a primeira execução verde do workflow em **Actions**, abra `https://github.com/ainoolau?tab=packages` → pacote **`vezo-api`** → **Package settings → Change visibility → Public** para que o Azure Container Apps baixe a imagem sem exigir credencial privada.
 
-Dentro do seu Space recém-criado, clique na aba **Settings → Variables and secrets**:
+---
 
-#### Secrets (clique em *New secret* — valores ocultos):
+## Passo 3 — Backend no Azure Container Apps (`Brazil South`)
 
-| Nome do Secret | Valor |
-| :--- | :--- |
-| `GROQ_API_KEY` | Sua chave `gsk_...` da Groq |
-| `QDRANT_URL` | URL `https://...:6333` do Qdrant Cloud (Passo 1) |
-| `QDRANT_API_KEY` | API Key do Qdrant Cloud (Passo 1) |
+1. Ative o **Azure for Students** em [azure.microsoft.com/free/students](https://azure.microsoft.com/free/students/) com e-mail universitário (sem cartão).
+2. No Portal do Azure, acesse **Aplicativos de Contêiner (Container Apps) → + Criar**:
+   - **Assinatura:** `Azure for Students`
+   - **Grupo de recursos:** `rg-vezo-mvp`
+   - **Nome:** `vezo-api`
+   - **Região:** `Brazil South`
+   - **Origem da imagem:** `Docker Hub ou outros registros` → Tipo `Pública` → Servidor `ghcr.io` → Imagem e marca `ainoolau/vezo-api:latest`
+   - **Alocação de recursos:** Perfil `Consumption` · **`2 núcleos da CPU, 4 Gi de memória`**
+   - **Escalonamento:** `minReplicas: 0`, `maxReplicas: 1`
+   - **Entrada (Ingress):** Habilitado · Aceitar tráfego de qualquer lugar · Porta de destino **`8000`**
+3. Configure as **9 variáveis de ambiente** no contêiner (sem espaços nas pontas):
 
-#### Variables (clique em *New variable* — configurações públicas):
-
-| Nome da Variável | Valor Recomendado | Por quê |
+| Nome | Valor | Observação |
 | :--- | :--- | :--- |
-| `PORT` | `8000` | Combina com `app_port: 8000` e `Dockerfile` |
-| `QDRANT_COLLECTION` | `rotina_estudante_multimodal` | Coleção demo oficial |
+| `GROQ_API_KEY` | `<sua-chave-groq>` | Chave da Groq (nunca no Git) |
+| `QDRANT_URL` | `https://<seu-cluster>.cloud.qdrant.io:443` | Cluster Qdrant Cloud |
+| `QDRANT_API_KEY` | `<sua-chave-qdrant>` | API Key do Qdrant Cloud |
+| `QDRANT_COLLECTION` | `rotina_estudante_multimodal` | Base demo institucional |
 | `VEZO_COOKIE_SECURE` | `true` | Produção em HTTPS |
-| `VEZO_CORS_ORIGINS` | `https://SEU-APP.vercel.app,http://localhost:3000` | Atualize depois de obter a URL da Vercel no Passo 3 |
-| `VEZO_MLFLOW_ENABLED` | `false` | Evita overhead/tentativas contra `localhost:5000` sem servidor MLflow remoto |
-| `VEZO_LLM_MIN_CALL_INTERVAL` | `1.5` | Mantém respostas bem abaixo do timeout (~25–30s) do proxy da Vercel |
-| `VEZO_ENABLE_RERANKER` | `false` *(ou `true` se quiser ativar o Cross-Encoder nos 16 GB de RAM)* | Comece com `false` para cold start mais rápido; depois teste `true` |
+| `VEZO_CORS_ORIGINS` | `https://vezo-iota.vercel.app,http://localhost:3000` | Origem do PWA na Vercel |
+| `VEZO_MLFLOW_ENABLED` | `false` | Evita chamadas locais sem MLflow remoto |
+| `VEZO_LLM_MIN_CALL_INTERVAL` | `1.5` | Pacing otimizado contra HTTP 429 |
+| `VEZO_ENABLE_RERANKER` | `true` | Ativa Cross-Encoder em 2 etapas (4 GiB RAM) |
 
-!!! info "Detalhes importantes já blindados para nuvem"
-    - **`QDRANT_URL` sempre com `:6333`:** informe a porta explícita (ex.: `https://...cloud.qdrant.io:6333`) para o healthcheck `GET /health` validar o cluster corretamente.
-    - **Índices do Qdrant Cloud:** a ingestão já cria automaticamente os índices `KEYWORD` (`user_id`, `corpus_scope`, `source`) exigidos pelo modo estrito do Qdrant Cloud.
-    - **Modelos pré-baixados na imagem:** o `Dockerfile` já baixa `paraphrase-multilingual-MiniLM-L12-v2` e `whisper tiny` no build, eliminando o risco de timeout na 1ª consulta.
-    - **Uploads via proxy da Vercel (Hobby):** o proxy da Vercel limita o corpo de requisições a **4,5 MB** — use arquivos de demonstração abaixo desse tamanho ao testar pelo link da Vercel.
-
-### 2.3. Enviar o código do Vezo para o Space
-
-Você vai precisar de um **Access Token (Write)** do Hugging Face:
-- Em [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens), clique em **Create new token** → tipo **Write** → copie o token `hf_...`.
-
-O `Dockerfile` na raiz do Vezo já está 100% compatível com o Hugging Face Spaces (Python 3.11, `UID 1000` no usuário `vezo`, Tesseract PT-BR, FFmpeg e `uvicorn` ouvindo `0.0.0.0:${PORT}`).
-
-A única diferença que o Hugging Face Spaces pede é que o `README.md` na raiz do Space tenha o cabeçalho YAML (`sdk: docker` + `app_port: 8000`). Já deixamos o modelo pronto em **`infra/deploy/huggingface/README.md`**!
-
-Para fazer o primeiro push limpo sem alterar o `README.md` do GitHub:
-
-```powershell
-# 1. Crie uma pasta temporária fora do repo para montar o push do Space
-git clone https://huggingface.co/spaces/SEU-USUARIO/vezo-api ..\vezo-hf-space
-cd ..\vezo-hf-space
-
-# 2. Copie do repositório do Vezo apenas o necessário para o Docker
-Copy-Item "..\Challenge-2---Assistente-de-rotina-universitaria-\Dockerfile" .
-Copy-Item "..\Challenge-2---Assistente-de-rotina-universitaria-\.dockerignore" .
-Copy-Item "..\Challenge-2---Assistente-de-rotina-universitaria-\requirements.txt" .
-Copy-Item "..\Challenge-2---Assistente-de-rotina-universitaria-\pyproject.toml" .
-Copy-Item "..\Challenge-2---Assistente-de-rotina-universitaria-\infra\deploy\huggingface\README.md" .\README.md
-Copy-Item "..\Challenge-2---Assistente-de-rotina-universitaria-\src" .\src -Recurse -Force
-Copy-Item "..\Challenge-2---Assistente-de-rotina-universitaria-\scripts" .\scripts -Recurse -Force
-New-Item -ItemType Directory -Force -Path .\data | Out-Null
-Copy-Item "..\Challenge-2---Assistente-de-rotina-universitaria-\data\samples" .\data\samples -Recurse -Force
-
-# 3. Faça commit e push (use seu usuário HF e o token hf_... como senha)
-git add .
-git commit -m "deploy: Vezo Backend API (FastAPI + RAG Multimodal)"
-git push
-```
-
-Acompanhe a aba **Logs → Build** no Hugging Face Spaces. O primeiro build leva ~4–6 minutos (baixa PyTorch CPU, Tesseract e FFmpeg). Quando ficar **Running**, teste no navegador:
-
-- `https://SEU-USUARIO-vezo-api.hf.space/health`
-
-A resposta esperada deve mostrar `"status": "ok"`, `"db_ok": true`, `"qdrant_ok": true`, `"llm_configured": true`!
-
-!!! note "Qual é a URL direta do Space?"
-    A URL da API **não** é `huggingface.co/spaces/...` — é sempre no formato **`https://<usuario>-<nome-do-space>.hf.space`** (tudo em minúsculas). Você pode confirmar clicando no menu `⋮` do Space → **Embed this Space** → **Direct URL**.
+!!! tip "Contorno do erro `AppLogsConfiguration.Destination` no Portal do Azure"
+    Se o assistente automático do Portal falhar na criação do `managedEnvironment` com *"Azure Monitor Log Destination is not supported on express environments"*, clique em **Reimplantar → Editar modelo** e remova o bloco `"appLogsConfiguration"` do recurso `Microsoft.App/managedEnvironments` (mantendo `"workloadProfiles"` e `"scale": {"minReplicas": 0, "maxReplicas": 1}`).
 
 ---
 
-## Passo 3 — Publicar o PWA na Vercel (~5 min)
+## Passo 4 — Publicar o PWA na Vercel
 
-Como você já conhece a Vercel, esta parte é super rápida — só fique atento a **3 campos cruciais**:
+1. Importe o repositório `ainoolau/Challenge-2---Assistente-de-rotina-universitaria-` na Vercel.
+2. Em **Settings → Environments → Production → Branch Tracking**, aponte para **`develop`** (ou `main` após o release final).
+3. Em **Settings → Build and Deployment**:
+   - **Framework Preset:** `Next.js`
+   - **Root Directory:** `frontend`
+   - Overrides de build/output desligados (padrão Next.js).
+4. Em **Settings → Environment Variables** (*Production and Preview*):
 
-1. No painel da Vercel, clique em **Add New → Project** e importe o repositório `Challenge-2---Assistente-de-rotina-universitaria-`.
-2. Em **Root Directory**, clique em **Edit** e selecione **`frontend`** (muito importante!).
-3. Em **Environment Variables**, cadastre exatamente estas 2 variáveis:
-
-| Variável na Vercel | Valor | Por quê |
+| Variável | Valor | Por quê |
 | :--- | :--- | :--- |
-| `NEXT_PUBLIC_API_URL` | `/api` | Faz o PWA chamar o proxy same-origin do Next.js (mantém cookie `HttpOnly` funcionando no iOS/Android sem bloqueio de terceiros!) |
-| `API_PROXY_TARGET` | `https://SEU-USUARIO-vezo-api.hf.space` | Destino real do rewrite `/api/:path*` configurado em `frontend/next.config.ts` |
+| `NEXT_PUBLIC_API_URL` | `/api` | Usa o proxy same-origin do Next.js (mantém cookie `HttpOnly` no iOS/Android) |
+| `API_PROXY_TARGET` | `https://vezo-api.bluepond-e78cd2bf.brazilsouth.azurecontainerapps.io` | Destino do rewrite `/api/:path*` em `frontend/next.config.ts` |
 
-4. Clique em **Deploy**.
-5. Assim que a Vercel gerar a URL final (ex.: `https://vezo-app.vercel.app`), volte em **Settings → Variables** no Hugging Face Space e atualize `VEZO_CORS_ORIGINS` para incluir essa URL exata.
+5. Dispare o deploy e atualize `VEZO_CORS_ORIGINS` no Azure Container Apps com a URL gerada pela Vercel (`https://vezo-iota.vercel.app`).
 
 ---
 
-## Passo 4 — Checklist de Validação Pós-Deploy (Antes da Demo)
+## Passo 5 — Validação Pós-Deploy (Evidência Real Executada)
 
-### 4.1. Teste automático pelo terminal (`smoke_e2e.py`)
+### 5.1. Smoke Test E2E pelo proxy same-origin da Vercel
 
 ```powershell
-.\.venv\Scripts\python.exe scripts/smoke_e2e.py --api-only --api-url https://SEU-USUARIO-vezo-api.hf.space
+.\.venv\Scripts\python.exe scripts/smoke_e2e.py --api-only --api-url https://vezo-iota.vercel.app/api
 ```
 
-Todos os 8 checks devem dar **`[PASS]`**:
-- `API GET /health` (`db_ok=True`, `qdrant_ok=True`)
-- `POST /sessions` com cookie `HttpOnly`
+**Resultado validado em produção (`8/8 [PASS]`):**
+- `API GET /health` (`status=200`, `db_ok=True`, `qdrant_ok=True`, `llm_configured=True`)
+- `POST /sessions` com cookie `HttpOnly` atravessando Vercel ↔ Azure
 - `GET /sessions/me`
-- `POST /schedule` + trava `409` de sono protegido
+- `POST /schedule` + trava determinística `409` de sono protegido
 - `POST /schedule/optimize` + rejeição sem efeitos colaterais
-- `GET /schedule/export.ics`
+- `GET /schedule/export.ics` (`text/calendar; charset=utf-8`)
 
-### 4.2. Teste real no celular (experiência dos mentores)
+### 5.2. Validação ao vivo de RAG + Cross-Encoder Reranker + Guardrail
+- **Consulta factual** (*"Quando é a aula de Econometria?"*): `200 OK` em ~`4,18 s`, respondendo com citação literal `[C1: perfis_rotina_forms.txt]` (score `0.7042`).
+- **Consulta fora de domínio** (*"Qual foi a nota de corte de Medicina na UnB em 2024?"*): `200 OK` em ~`2,41 s`, `status="abstained"`, `abstained=True` — zero alucinação.
 
-1. Abra `https://SEU-APP.vercel.app` no celular (Chrome Android ou Safari iOS).
-2. Verifique a Splash Screen animada e conclua o **Onboarding** (fuso + sono + consentimento).
-3. Cadastre um compromisso fixo, adicione uma meta e clique em **Otimizar semana** → confirme a proposta.
-4. Teste o botão **Exportar .ics** e verifique o download do `vezo-agenda.ics`.
-5. No **Chat**:
-   - Teste 1 pergunta na base **Demo** (ex.: *"Quando é a aula de Econometria?"*) → verifique resposta com citação literal clicável.
-   - Teste 1 pergunta **fora de domínio** (ex.: *"Qual foi a nota de corte de Medicina na UnB?"*) → verifique **abstenção segura** sem alucinação.
-   - Teste 1 upload de arquivo ou gravação de áudio no escopo **Privado**.
-6. Teste **"Adicionar à Tela Inicial"** (instalação como PWA).
-
-### 4.3. Plano B de Segurança para a Apresentação
-
-- **2 minutos antes de apresentar:** abra `https://SEU-USUARIO-vezo-api.hf.space/health` e faça 1 pergunta no chat para garantir que o Space saiu do *sleep* e o modelo de embeddings já está carregado na RAM.
-- **SQLite efêmero:** como o disco do HF Spaces reinicia em rebuilds, sempre deixe uma sessão de demonstração recém-criada na manhã da apresentação.
-- **Fallback local:** mantenha `docker compose -f infra/docker-compose.yml up -d` testado na máquina local como backup caso o Wi-Fi do evento oscile.
+### 5.3. Checklist rápido antes da apresentação aos mentores
+1. **2 minutos antes:** abra `https://vezo-iota.vercel.app/api/health` e faça 1 pergunta no chat para aquecer a réplica do Azure (`minReplicas: 0`).
+2. **Uploads via Vercel Hobby:** mantenha arquivos de demonstração abaixo de **4,5 MB** (limite de body do proxy serverless da Vercel).
+3. **Sessão limpa:** o SQLite do contêiner é efêmero entre revisões; crie uma sessão de demonstração recém-configurada na manhã da apresentação.
+4. **Plano B local:** mantenha `docker compose -f infra/docker-compose.yml up -d` testado localmente caso o Wi-Fi do evento oscile.

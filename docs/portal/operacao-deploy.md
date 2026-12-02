@@ -80,27 +80,29 @@ cd frontend && npm run lint && npm run build
 
 ## 3. Arquitetura de Deploy Público (`TASK-F5-07`)
 
-Para a demonstração pública dos mentores sem custo de nuvem, o maior gargalo técnico de qualquer app com **RAG + embeddings locais** é a **memória RAM**: o PyTorch + `paraphrase-multilingual-MiniLM-L12-v2` (e opcionalmente Whisper/Cross-Encoder) ultrapassa facilmente os 512 MB dos planos gratuitos de PaaS tradicionais (como Render Free).
+Para a demonstração pública dos mentores sem custo de nuvem, o maior gargalo técnico de qualquer app com **RAG + embeddings locais + reranker** é a **memória RAM**: o PyTorch + `paraphrase-multilingual-MiniLM-L12-v2` + Cross-Encoder (`mmarco-mMiniLMv2-L12-H384-v1`) + Whisper ultrapassa facilmente os 512 MB dos planos gratuitos tradicionais (como Render Free).
 
-Por isso, desenhamos uma arquitetura 100% gratuita e realista em 3 camadas:
+Por isso, implantamos o MVP em produção (`https://vezo-iota.vercel.app/`) com uma arquitetura 100% gratuita e de baixa latência no Brasil:
 
 ```mermaid
 flowchart LR
     User["Celular / Desktop dos Mentores"] --> Vercel["Vercel (Free)<br/>PWA Next.js + Proxy /api/*"]
-    Vercel -->|"HTTPS (Same-Origin Proxy)"| HF["Hugging Face Spaces (Docker Free)<br/>16 GB RAM · 2 vCPU · 50 GB disco<br/>FastAPI + Embeddings + Multiagentes"]
-    HF -->|"HTTPS + API Key"| QCloud["Qdrant Cloud (Free Tier 1 GB)<br/>Base Demo (265 chunks) + Coleção Privada"]
-    HF -->|"HTTPS + API Key"| Groq["Groq Cloud API<br/>openai/gpt-oss-20b"]
-    HF --> SQLite[("SQLite local<br/>Sessões de demonstração")]
+    Vercel -->|"HTTPS (Same-Origin Proxy)"| Azure["Azure Container Apps (Brazil South)<br/>2 vCPU · 4 GiB RAM · Scale-to-Zero<br/>FastAPI + Embeddings + Cross-Encoder + Multiagentes"]
+    GHCR["GitHub Actions → GHCR<br/>ghcr.io/ainoolau/vezo-api:latest"] -.->|"Pull automático da imagem"| Azure
+    Azure -->|"HTTPS + API Key"| QCloud["Qdrant Cloud (sa-east-1 · Free 1 GB)<br/>Base Demo (264 chunks) + Coleção Privada"]
+    Azure -->|"HTTPS + API Key"| Groq["Groq Cloud API<br/>openai/gpt-oss-20b"]
+    Azure --> SQLite[("SQLite local<br/>Sessões de demonstração")]
 ```
 
 ### Por que essa combinação funciona tão bem?
 
 | Camada | Serviço | Por que escolhemos | Atenção importante |
 | :--- | :--- | :--- | :--- |
-| **Frontend PWA** | **Vercel** | Deploy contínuo direto do diretório `frontend/`, HTTPS automático e proxy same-origin (`/api/*` → Backend) para manter o cookie `HttpOnly` funcionando no celular (iOS/Android). | Configurar `NEXT_PUBLIC_API_URL=/api` e `API_PROXY_TARGET=https://<seu-space>.hf.space`. |
-| **Backend API + IA** | **Hugging Face Spaces (Docker SDK)** | Plano gratuito oferece **16 GB de RAM e 2 vCPU** — comporta com folga FastAPI, `sentence-transformers`, `Whisper` e até o Cross-Encoder (`VEZO_ENABLE_RERANKER=true`)! | O HF Spaces exige porta **`7860`** (configurável via variável `PORT`), usuário não-root UID `1000`, e entra em *sleep* após 48h sem acesso (o primeiro acesso acorda em ~30–60s). |
-| **Banco Vetorial** | **Qdrant Cloud** | Plano gratuito permanente (1 GB RAM / 4 GB disco), já suportado nativamente pelo Vezo via `QDRANT_URL` + `QDRANT_API_KEY`. | Rodar `python -m src.data_pipeline.ingestion` uma única vez apontando para o cluster Cloud antes da demo. |
-| **LLM** | **Groq Cloud** | Inferência ultrarrápida do `openai/gpt-oss-20b`, com pacing já embutido contra HTTP 429. | Configurar `GROQ_API_KEY` nos **Secrets** do Space (nunca no repositório). |
+| **Frontend PWA** | **Vercel** | Deploy contínuo direto do diretório `frontend/`, HTTPS automático e proxy same-origin (`/api/*` → Backend) para manter o cookie `HttpOnly` funcionando no celular (iOS/Android). | Configurar `NEXT_PUBLIC_API_URL=/api`, `API_PROXY_TARGET=https://vezo-api.bluepond-e78cd2bf.brazilsouth.azurecontainerapps.io`, `Root Directory = frontend` e `Framework Preset = Next.js`. |
+| **Backend API + IA** | **Azure Container Apps (`Brazil South`)** | **Azure for Students** (US$ 100/ano sem cartão) no plano *Consumption* com **`2 vCPU` e `4 GiB RAM`** — roda FastAPI, MiniLM, Whisper, Tesseract e **Cross-Encoder Reranker 100% ativo (`VEZO_ENABLE_RERANKER=true`)** com latência local no Brasil! | Escala `minReplicas: 0` / `maxReplicas: 1` economiza créditos; aquecer `/api/health` 2 min antes da demo para evitar *cold start* (~15–25s). |
+| **Registro de Imagem** | **GitHub Container Registry (GHCR)** | Workflow `.github/workflows/docker-publish.yml` compila o `Dockerfile` (`linux/amd64` com os 3 modelos pré-baixados) e publica grátis em `ghcr.io/ainoolau/vezo-api:latest` sem precisar pagar ACR. | Manter o pacote `vezo-api` com visibilidade **Public** no GitHub Packages. |
+| **Banco Vetorial** | **Qdrant Cloud (`sa-east-1`)** | Plano gratuito permanente (1 GB RAM / 4 GB disco) na América do Sul, já suportado nativamente via `QDRANT_URL` + `QDRANT_API_KEY`. | Base demo ingerida em `rotina_estudante_multimodal`; coleção privada `vezo_user_private` é criada automaticamente sob demanda com filtro estrito por `user_id`. |
+| **LLM** | **Groq Cloud** | Inferência ultrarrápida do `openai/gpt-oss-20b` (~4s E2E em produção), com pacing já embutido contra HTTP 429. | Configurar `GROQ_API_KEY` nas variáveis de ambiente do contêiner (nunca no repositório). |
 
-!!! tip "Guia completo passo a passo para o dia do deploy"
-    O checklist detalhado — incluindo como criar o Space Docker no Hugging Face, variáveis de ambiente exatas, ingestão no Qdrant Cloud e validação pós-deploy — está pronto em [Guia de Deploy Público do MVP](../deploy_mvp.md).
+!!! tip "Guia completo passo a passo e evidências de produção"
+    O passo a passo detalhado — incluindo variáveis de ambiente exatas, contorno do `appLogsConfiguration` no Portal do Azure, ingestão no Qdrant Cloud e resultados do smoke test em produção — está documentado em [Guia de Deploy Público do MVP](../deploy_mvp.md).
