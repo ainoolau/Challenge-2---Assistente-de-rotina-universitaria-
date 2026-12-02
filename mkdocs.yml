@@ -110,6 +110,7 @@ nav:
       - Validação Multiagentes: multiagent_validation.md
   - Operação & Deploy:
       - Como Rodar & Arquitetura de Deploy: portal/operacao-deploy.md
+      - Guia de Deploy Público (Vercel + Azure Container Apps + Qdrant Cloud): deploy_mvp.md
       - Infraestrutura Local (Docker): infra_setup.md
       - Execução Multiagentes (CLI): multiagent_execution.md
   - Referência Técnica:

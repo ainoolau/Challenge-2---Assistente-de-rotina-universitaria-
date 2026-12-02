@@ -1,7 +1,7 @@
 import { CalendarDays, MessageSquareText, SlidersHorizontal, type LucideIcon } from "lucide-react";
 
 export interface NavItem {
-  href: "/" | "/chat" | "/onboarding";
+  href: "/" | "/chat" | "/ajustes";
   label: string;
   /** Rótulo descritivo para leitores de tela. */
   description: string;
@@ -12,7 +12,7 @@ export interface NavItem {
 export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/", label: "Rotina", description: "Agenda de hoje, semana e mês", icon: CalendarDays },
   { href: "/chat", label: "Assistente", description: "Chat com o assistente Vezo", icon: MessageSquareText },
-  { href: "/onboarding", label: "Ajustes", description: "Rotina, sono e preferências", icon: SlidersHorizontal },
+  { href: "/ajustes", label: "Ajustes", description: "Preferências, sono e privacidade", icon: SlidersHorizontal },
 ];
 
 export function isActive(pathname: string, href: NavItem["href"]): boolean {

@@ -19,9 +19,57 @@ function Topic({ icon, title, children }: { icon: ReactNode; title: string; chil
   );
 }
 
+/** Lista reutilizável de transparência LGPD (usada no onboarding e em Ajustes → Privacidade). */
+export function PrivacySummaryTopics() {
+  return (
+    <div className="flex flex-col rounded-lg border bg-card p-4">
+      <Topic icon={<Database className="size-5" />} title="O que guardamos">
+        <p>
+          Fuso horário, horário de sono, preferências de bloco de estudo, compromissos, metas e os
+          documentos/áudios que você optar por enviar para sua sessão.
+        </p>
+        <p>Não pedimos nome, e-mail, CPF, matrícula ou telefone.</p>
+      </Topic>
+      <Topic icon={<Target className="size-5" />} title="Para que usamos">
+        <p>
+          Somente para montar sua agenda, proteger seu sono, consultar seus documentos enviados e
+          sugerir blocos de estudo. Nenhuma sugestão altera sua agenda sem a sua confirmação.
+        </p>
+      </Topic>
+      <Topic icon={<ShieldCheck className="size-5" />} title="Como tratamos">
+        <p>
+          Sua sessão fica salva por um cookie protegido neste navegador por até 30 dias, sem conta
+          nem senha. Os dados não são vendidos nem usados para publicidade.
+        </p>
+        <p>
+          Quando você usa o assistente, o texto da pergunta e trechos relevantes dos documentos ou
+          da agenda podem ser processados por um provedor de modelo de linguagem para gerar a
+          resposta com citações.
+        </p>
+      </Topic>
+      <Topic icon={<Clock className="size-5" />} title="Por quanto tempo e revogação">
+        <p>
+          Os dados permanecem vinculados à sua sessão ativa neste navegador. Você pode{" "}
+          <strong>revogar o consentimento e apagar todos os seus dados imediatamente</strong> a
+          qualquer momento em <strong>Ajustes → Privacidade e LGPD</strong>.
+        </p>
+        <p>
+          Não é possível utilizar o Vezo sem o seu consentimento explícito; ao revogar, a sessão é
+          encerrada e agenda, metas, histórico e documentos enviados são excluídos.
+        </p>
+      </Topic>
+      <Topic icon={<EyeOff className="size-5" />} title="O que é opcional">
+        <p>
+          Cadastrar compromissos e enviar arquivos pessoais é opcional: sem eles o Vezo só terá
+          menos contexto. Se preferir, use nomes genéricos como “Aula” ou “Plantão”.
+        </p>
+      </Topic>
+    </div>
+  );
+}
+
 /**
- * Etapa 1 — Transparência LGPD e consentimento explícito.
- * Texto sujeito a revisão da equipe: não afirma conformidade jurídica automática.
+ * Etapa 1 — Transparência LGPD e consentimento explícito obrigatório.
  */
 export function StepConsent({
   consent,
@@ -38,48 +86,11 @@ export function StepConsent({
   return (
     <div className="flex flex-col gap-5">
       <p className="text-base">
-        Antes de configurar sua rotina, veja com clareza quais dados o Vezo usa, para quê e por
-        quanto tempo.
+        Para usar o Vezo, precisamos do seu consentimento explícito. Veja com clareza quais dados
+        são usados, para quê e como você pode apagar tudo quando quiser.
       </p>
 
-      <div className="flex flex-col rounded-lg border bg-card p-4">
-        <Topic icon={<Database className="size-5" />} title="O que guardamos">
-          <p>
-            Fuso horário, horário de sono, preferências de bloco de estudo e os compromissos que você
-            cadastrar (nome, tipo, dia e horário).
-          </p>
-          <p>Não pedimos nome, e-mail, CPF, matrícula ou telefone.</p>
-        </Topic>
-        <Topic icon={<Target className="size-5" />} title="Para que usamos">
-          <p>
-            Somente para montar sua agenda, proteger seu sono e sugerir blocos de estudo. Nenhuma
-            sugestão muda sua agenda sem a sua confirmação.
-          </p>
-        </Topic>
-        <Topic icon={<ShieldCheck className="size-5" />} title="Como tratamos">
-          <p>
-            Sua sessão é identificada por um cookie protegido no navegador, sem conta nem senha. Os
-            dados ficam no servidor do Vezo e não são vendidos nem usados para publicidade.
-          </p>
-          <p>
-            Quando você usa o assistente, o texto da pergunta e trechos relevantes da sua agenda podem
-            ser processados por um provedor de modelo de linguagem para gerar a resposta.
-          </p>
-        </Topic>
-        <Topic icon={<Clock className="size-5" />} title="Por quanto tempo">
-          <p>
-            O Vezo é um MVP acadêmico. Os dados ficam guardados enquanto a sessão existir no ambiente
-            de demonstração. Ainda não há exclusão automática por prazo; você pode pedir a exclusão
-            à equipe a qualquer momento.
-          </p>
-        </Topic>
-        <Topic icon={<EyeOff className="size-5" />} title="O que é opcional">
-          <p>
-            Compromissos são opcionais: sem eles o Vezo só terá menos contexto. Se preferir, use nomes
-            genéricos como “Aula” ou “Plantão”.
-          </p>
-        </Topic>
-      </div>
+      <PrivacySummaryTopics />
 
       <div className="flex flex-col gap-2">
         <label
@@ -96,7 +107,9 @@ export function StepConsent({
             className="mt-0.5 size-5 shrink-0 accent-primary"
           />
           <span>
-            Li e concordo com o uso dos meus dados de rotina para as finalidades acima.
+            Li e concordo com o tratamento dos meus dados de rotina e documentos enviados para as
+            finalidades acima. Entendo que posso revogar e apagar tudo a qualquer momento em
+            Ajustes.
           </span>
         </label>
         <FieldMessage id={errorId}>{error}</FieldMessage>
@@ -104,8 +117,8 @@ export function StepConsent({
 
       <p className="flex items-start gap-2 text-xs text-muted-foreground">
         <Info aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-        Texto em revisão pela equipe do projeto. Não é um parecer jurídico de conformidade com a
-        LGPD.
+        MVP acadêmico com boas práticas de privacidade (minimização de dados e exclusão imediata na
+        revogação).
       </p>
     </div>
   );

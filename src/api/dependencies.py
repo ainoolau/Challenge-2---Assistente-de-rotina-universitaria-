@@ -32,7 +32,7 @@ def get_store(request: Request) -> VezoStore:
     return store
 
 
-def require_session(
+def require_authenticated_session(
     request: Request,
     vezo_session: Annotated[str | None, Cookie(alias=SESSION_COOKIE_NAME)] = None,
     x_session_token: Annotated[str | None, Header(alias="X-Session-Token")] = None,
@@ -54,7 +54,25 @@ def require_session(
     return session
 
 
+def require_session(
+    session: Annotated[SessionRecord, Depends(require_authenticated_session)],
+) -> SessionRecord:
+    """Exige sessão autenticada com consentimento LGPD ativo."""
+    if not session.preferences.consent_accepted:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Consentimento LGPD ausente ou revogado. "
+                "Aceite o termo de privacidade para usar o Vezo."
+            ),
+        )
+    return session
+
+
 StoreDep = Annotated[VezoStore, Depends(get_store)]
+AuthenticatedSessionDep = Annotated[
+    SessionRecord, Depends(require_authenticated_session)
+]
 SessionDep = Annotated[SessionRecord, Depends(require_session)]
 
 

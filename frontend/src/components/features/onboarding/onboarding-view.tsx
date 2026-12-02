@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, Check, Loader2, ShieldAlert } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Info, Loader2, ShieldAlert } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
@@ -43,25 +43,85 @@ function toApiError(error: unknown, fallback: string): ApiError {
  * e persiste os compromissos (POST /schedule), tratando 409/422 em português.
  */
 export function OnboardingView() {
-  const { state, refresh } = useSession();
+  const {
+    state,
+    refresh,
+    sessionExpiredNotice,
+    clearSessionExpiredNotice,
+    sessionRevokedNotice,
+    clearSessionRevokedNotice,
+  } = useSession();
+  const router = useRouter();
+
+  // Usuário já autenticado com consentimento ativo não refaz o wizard de onboarding.
+  useEffect(() => {
+    if (state.status === "authenticated" && state.session.preferences.consent_accepted) {
+      router.replace("/ajustes");
+    }
+  }, [state, router]);
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-4 pt-7 pb-8 lg:py-10">
-      {state.status === "loading" ? <PageSkeleton /> : null}
+      {state.status === "loading" ||
+      (state.status === "authenticated" && state.session.preferences.consent_accepted) ? (
+        <PageSkeleton />
+      ) : null}
       {state.status === "error" ? (
         <ErrorState error={state.error} onRetry={() => void refresh()} />
       ) : null}
-      {state.status === "anonymous" || state.status === "authenticated" ? (
-        <OnboardingWizard
-          initialPrefs={state.status === "authenticated" ? state.session.preferences : null}
-        />
+      {state.status === "anonymous" ? (
+        <>
+          {sessionRevokedNotice ? (
+            <Alert>
+              <Info aria-hidden />
+              <AlertTitle>Consentimento revogado e dados apagados</AlertTitle>
+              <AlertDescription className="flex flex-col gap-2">
+                <span>
+                  Todos os dados da sua sessão anterior foram removidos. Para usar o Vezo novamente,
+                  revise e aceite o termo de privacidade abaixo.
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="w-fit"
+                  onClick={clearSessionRevokedNotice}
+                >
+                  Entendi
+                </Button>
+              </AlertDescription>
+            </Alert>
+          ) : null}
+          {!sessionRevokedNotice && sessionExpiredNotice ? (
+            <Alert variant="warning">
+              <Info aria-hidden />
+              <AlertTitle>Sessão anterior não encontrada</AlertTitle>
+              <AlertDescription className="flex flex-col gap-2">
+                <span>
+                  Sua sessão anterior neste navegador expirou ou foi reiniciada. Configure sua
+                  rotina abaixo para iniciar uma nova sessão salva por até 30 dias.
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="w-fit"
+                  onClick={clearSessionExpiredNotice}
+                >
+                  Entendi
+                </Button>
+              </AlertDescription>
+            </Alert>
+          ) : null}
+          <OnboardingWizard initialPrefs={null} />
+        </>
       ) : null}
     </div>
   );
 }
 
 function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences | null }) {
-  const { state, createSession, refresh } = useSession();
+  const { state, createSession, setPreferences } = useSession();
   const router = useRouter();
   const [hadSessionAtStart] = useState(initialPrefs !== null);
   const [today] = useState(() => new Date());
@@ -160,11 +220,12 @@ function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences |
     setSubmitError(null);
     setFailures({});
 
-    // 1) Sessão + preferências (consent_accepted; o backend grava consent_timestamp).
+    // 1) Sessão + preferências (consent_accepted=True; o backend grava consent_timestamp).
     try {
       setProgress(sessionPrefs ? "Atualizando preferências…" : "Criando sua sessão…");
       if (sessionPrefs) {
-        await api.preferences.replace(toPreferencesUpdate(wellbeing, sessionPrefs));
+        const updated = await api.preferences.replace(toPreferencesUpdate(wellbeing, sessionPrefs));
+        setPreferences(updated);
       } else {
         await createSession(toSessionCreate(wellbeing));
       }
@@ -220,7 +281,6 @@ function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences |
     }
 
     router.push("/");
-    void refresh();
   }
 
   const isLast = step.id === "review";

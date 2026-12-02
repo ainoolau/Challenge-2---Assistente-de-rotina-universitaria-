@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { TimePickerField } from "@/components/ui/time-picker-field";
 import { ApiError, api, isApiError } from "@/lib/api";
 import type {
   ScheduleItemKind,
@@ -298,25 +299,23 @@ function ScheduleItemDialogBody({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex min-w-0 flex-col gap-1.5">
               <Label htmlFor={`${formId}-start`}>Início</Label>
-              <Input
+              <TimePickerField
                 id={`${formId}-start`}
-                type="time"
+                label="Início"
                 value={startTime}
-                onChange={(e) => setStartTime(e.target.value)}
-                aria-invalid={Boolean(fieldError("start"))}
-                required
+                onChange={setStartTime}
+                invalid={Boolean(fieldError("start"))}
               />
             </div>
 
             <div className="flex min-w-0 flex-col gap-1.5">
               <Label htmlFor={`${formId}-end`}>Término</Label>
-              <Input
+              <TimePickerField
                 id={`${formId}-end`}
-                type="time"
+                label="Término"
                 value={endTime}
-                onChange={(e) => setEndTime(e.target.value)}
-                aria-invalid={Boolean(fieldError("end") || endTime <= startTime)}
-                required
+                onChange={setEndTime}
+                invalid={Boolean(fieldError("end") || endTime <= startTime)}
               />
             </div>
           </div>
@@ -431,8 +430,8 @@ function ScheduleItemDialogBody({
                 <span>{apiError.message}</span>
                 <span>
                   Ajuste o horário do compromisso ou edite sua janela de descanso em{" "}
-                  <Link href="/onboarding" className="font-semibold underline underline-offset-4">
-                    Preferências
+                  <Link href="/ajustes" className="font-semibold underline underline-offset-4">
+                    Ajustes
                   </Link>
                   .
                 </span>

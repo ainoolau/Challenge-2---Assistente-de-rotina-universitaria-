@@ -7,6 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     HF_HOME=/app/.cache/huggingface \
+    XDG_CACHE_HOME=/app/.cache \
     VEZO_DB_PATH=/data/vezo.db \
     PORT=8000
 
@@ -35,14 +36,23 @@ COPY src ./src
 COPY scripts ./scripts
 COPY data/samples ./data/samples
 
-# Usuário não-root e diretórios graváveis para SQLite (/data) e cache de modelos
-RUN useradd --create-home --shell /bin/bash vezo && \
-    mkdir -p /data /app/.cache/huggingface && \
+# Usuário não-root (UID 1000 — compatível com Hugging Face Spaces Docker SDK)
+# e diretórios graváveis para SQLite (/data) e caches de modelos (HF + Whisper)
+RUN useradd -m -u 1000 --shell /bin/bash vezo && \
+    mkdir -p /data /app/.cache/huggingface /app/.cache/whisper && \
     chown -R vezo:vezo /app /data
 
 USER vezo
 
-EXPOSE 8000
+# Pré-baixa embeddings multilíngues, Cross-Encoder (reranker) e Whisper tiny no build
+# para evitar timeout no 1º acesso (ex.: proxy da Vercel). Em builds locais rápidos,
+# use `--build-arg PRELOAD_MODELS=false`.
+ARG PRELOAD_MODELS=true
+RUN if [ "$PRELOAD_MODELS" = "true" ]; then \
+      python -c "from sentence_transformers import CrossEncoder, SentenceTransformer; SentenceTransformer('sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2'); CrossEncoder('cross-encoder/mmarco-mMiniLMv2-L12-H384-v1', device='cpu'); import whisper; whisper.load_model('tiny')"; \
+    fi
+
+EXPOSE 8000 8080
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=5 \
     CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.getenv(\"PORT\", \"8000\")}/health', timeout=3)"

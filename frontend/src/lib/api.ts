@@ -15,6 +15,7 @@ import type {
   ChatHistoryMessage,
   ChatQueryRequest,
   ChatQueryResponse,
+  DocumentDeleteResponse,
   DocumentItem,
   DocumentUploadResponse,
   HealthResponse,
@@ -34,6 +35,7 @@ import type {
   SessionCreateRequest,
   SessionPreferences,
   SessionResponse,
+  SessionRevokeResponse,
   StudyGoal,
   ValidationErrorItem,
 } from "@/types/api";
@@ -48,6 +50,7 @@ export const API_BASE_URL = (
 
 export type ApiErrorKind =
   | "unauthorized" // 401 — sessão ausente/expirada: levar ao onboarding
+  | "forbidden" // 403 — consentimento LGPD ausente/revogado
   | "not_found" // 404
   | "conflict" // 409 — sono protegido, item fixo ou proposta defasada
   | "validation" // 422 — erro de campo (Pydantic)
@@ -63,6 +66,7 @@ export interface FieldError {
 
 const DEFAULT_MESSAGES: Record<ApiErrorKind, string> = {
   unauthorized: "Sua sessão expirou ou ainda não foi criada. Configure sua rotina para continuar.",
+  forbidden: "Consentimento de privacidade (LGPD) obrigatório para usar o Vezo.",
   not_found: "Não encontramos este item na sua sessão.",
   conflict: "Esta alteração entra em conflito com regras protegidas da sua agenda.",
   validation: "Alguns campos estão inválidos. Revise e tente novamente.",
@@ -96,6 +100,7 @@ export function isApiError(error: unknown): error is ApiError {
 
 function kindFromStatus(status: number): ApiErrorKind {
   if (status === 401) return "unauthorized";
+  if (status === 403) return "forbidden";
   if (status === 404) return "not_found";
   if (status === 409) return "conflict";
   if (status === 422 || status === 400 || status === 413) return "validation";
@@ -256,6 +261,8 @@ export const api = {
       apiRequest<SessionResponse>("/sessions", { method: "POST", body }),
     me: (signal?: AbortSignal) =>
       apiRequest<SessionResponse>("/sessions/me", { signal }),
+    revoke: () =>
+      apiRequest<SessionRevokeResponse>("/sessions/me", { method: "DELETE" }),
   },
 
   preferences: {
@@ -354,6 +361,10 @@ export const api = {
       apiRequest<ScheduleImportProposalResponse>("/documents/extract-schedule", {
         method: "POST",
         body: { filename },
+      }),
+    remove: (filename: string) =>
+      apiRequest<DocumentDeleteResponse>(`/documents/${enc(filename)}`, {
+        method: "DELETE",
       }),
   },
 

@@ -4,6 +4,7 @@ import {
   ArrowUp,
   CalendarPlus,
   ChevronDown,
+  FileText,
   Info,
   MessageSquareText,
   ShieldCheck,
@@ -57,14 +58,14 @@ type DisplayMessage = ChatHistoryMessage & {
 
 const DEMO_SUGGESTIONS = [
   "Quais são as regras de frequência e bolsa da residência?",
-  "Com quanto tempo de antecedência é preciso avisar para rescindir a bolsa?",
-  "Quando é a aula de Econometria e como encaixar meus estudos na semana?",
+  "Marca revisão de Cálculo amanhã das 14h às 15h",
+  "Organize minhas metas de estudo desta semana",
 ];
 
 const PRIVATE_SUGGESTIONS = [
-  "Quais prazos e regras principais aparecem nos documentos que enviei?",
+  "Quais prazos e regras principais aparecem nos arquivos que enviei?",
   "Marca consulta no dentista amanhã das 08h às 09h",
-  "Muda minha residência de sexta para remoto",
+  "Organize minhas metas de estudo desta semana",
 ];
 
 function formatGapLabel(item: string): string {
@@ -156,21 +157,29 @@ function failureText(error: unknown): string {
 
 interface ChatMessageProps {
   message: DisplayMessage;
+  scope: ChatScope;
+  documentsCount: number;
   goalsCount: number;
   goalsById: Record<string, StudyGoal>;
   timeZone: string;
   optimizingDirect: boolean;
   onDirectOptimize: (messageId: string) => void;
+  onSwitchScope: (scope: ChatScope) => void;
+  onQuickAsk: (prompt: string) => void;
   onSessionExpired: () => void;
 }
 
 function ChatMessage({
   message,
+  scope,
+  documentsCount,
   goalsCount,
   goalsById,
   timeZone,
   optimizingDirect,
   onDirectOptimize,
+  onSwitchScope,
+  onQuickAsk,
   onSessionExpired,
 }: ChatMessageProps) {
   const isAssistant = message.role === "assistant";
@@ -216,11 +225,51 @@ function ChatMessage({
           {isAssistant ? formatAssistantText(message.content, response) : message.content}
         </p>
         {abstained && (
-          <p className="mt-2 text-xs text-muted-foreground">
-            O assistente responde com base nos documentos da base (editais, grades e
-            calendários). Para ver compromissos da sua agenda, consulte o painel de
-            Rotina.
-          </p>
+          <div className="mt-2.5 space-y-2 border-t pt-2 text-xs text-muted-foreground">
+            <p>
+              {scope === "private" && documentsCount === 0
+                ? "Você ainda não enviou arquivos pessoais. Envie um PDF, foto nítida de grade ou áudio em Arquivos, ou consulte o Acervo Demo."
+                : "O Vezo não é um chat genérico: ele responde apenas com base nos documentos disponíveis, na sua agenda e nas suas metas de estudo."}
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {scope === "private" && documentsCount === 0 ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11 text-xs"
+                  onClick={() => onSwitchScope("demo")}
+                >
+                  Usar Acervo Demo
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11 text-xs"
+                  onClick={() =>
+                    onQuickAsk(
+                      scope === "private"
+                        ? PRIVATE_SUGGESTIONS[0]
+                        : DEMO_SUGGESTIONS[0],
+                    )
+                  }
+                >
+                  Ver exemplo documental
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11 text-xs"
+                onClick={() => onQuickAsk("Organize minhas metas de estudo desta semana")}
+              >
+                Organizar minha semana
+              </Button>
+            </div>
+          </div>
         )}
         {canOfferDirectPlan && (
           <div className="mt-3">
@@ -309,6 +358,7 @@ function AuthenticatedChat({
   onSessionExpired,
 }: AuthenticatedChatProps) {
   const [scope, setScope] = useState<ChatScope>("demo");
+  const scopeTouchedRef = useRef(false);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [docsTick, setDocsTick] = useState(0);
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
@@ -327,6 +377,7 @@ function AuthenticatedChat({
   const [stage, setStage] = useState(0);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inFlight = useRef(false);
+  const localMsgSeq = useRef(0);
 
   const goalsById = useMemo(
     () => Object.fromEntries(goals.map((goal) => [goal.goal_id, goal])),
@@ -387,6 +438,11 @@ function AuthenticatedChat({
     return () => controller.abort();
   }, [goalsTick, onSessionExpired]);
 
+  const handleScopeChange = useCallback((next: ChatScope) => {
+    scopeTouchedRef.current = true;
+    setScope(next);
+  }, []);
+
   useEffect(() => {
     const controller = new AbortController();
     api.documents
@@ -394,10 +450,13 @@ function AuthenticatedChat({
       .then((list) => {
         if (controller.signal.aborted) return;
         setDocuments(list);
+        if (!scopeTouchedRef.current && list.length > 0) {
+          setScope("private");
+        }
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        if (isApiError(error) && error.kind === "unauthorized") {
+        if (isApiError(error) && (error.kind === "unauthorized" || error.kind === "forbidden")) {
           onSessionExpired();
         }
       });
@@ -439,8 +498,7 @@ function AuthenticatedChat({
       return;
     }
 
-    const isScheduleEdit =
-      scope === "private" && isScheduleEditCommand(normalized);
+    const isScheduleEdit = isScheduleEditCommand(normalized);
     const wantsPlanning = !isScheduleEdit && isPlanningQuestion(normalized);
     let currentGoals = goals;
     if (wantsPlanning && !goalsLoaded) {
@@ -472,8 +530,9 @@ function AuthenticatedChat({
     setQuestion("");
 
     const now = new Date().toISOString();
+    localMsgSeq.current += 1;
     const temporaryUser: DisplayMessage = {
-      message_id: `local-user-${Date.now()}`,
+      message_id: `local-user-${localMsgSeq.current}`,
       role: "user",
       content: normalized,
       abstained: null,
@@ -486,8 +545,9 @@ function AuthenticatedChat({
     if (isScheduleEdit) {
       try {
         const importProposal = await api.schedule.extractFromMessage(normalized);
+        localMsgSeq.current += 1;
         const reply: DisplayMessage = {
-          message_id: `local-import-${Date.now()}`,
+          message_id: `local-import-${localMsgSeq.current}`,
           role: "assistant",
           content: importProposal.summary,
           abstained: false,
@@ -621,7 +681,7 @@ function AuthenticatedChat({
     <div className="flex min-h-0 flex-1 flex-col gap-2.5 lg:gap-4">
       <ChatDocuments
         scope={scope}
-        onScopeChange={setScope}
+        onScopeChange={handleScopeChange}
         documents={documents}
         onUploaded={() => setDocsTick((count) => count + 1)}
         onSessionExpired={onSessionExpired}
@@ -657,27 +717,70 @@ function AuthenticatedChat({
         className="flex min-h-32 flex-1 flex-col gap-4 overflow-y-auto rounded-lg border bg-muted/30 p-3 lg:max-h-[58dvh] lg:min-h-48 lg:gap-5"
       >
         {!historyLoading && messages.length === 0 && !historyError && (
-          <div className="m-auto flex flex-col items-center gap-2 py-7 text-center">
-            <MessageSquareText
-              aria-hidden
-              className="size-7 text-muted-foreground"
-            />
-            <p className="font-medium">Sua conversa começa aqui</p>
-            <p className="max-w-xs text-sm text-muted-foreground">
-              Pergunte sobre editais, prazos e planejamento de estudos. As respostas
-              mostram fontes verificáveis.
-            </p>
+          <div className="my-auto flex flex-col gap-3">
+            <div className="flex flex-col gap-2.5 rounded-lg border bg-card p-3.5 text-left">
+              <div className="flex items-center gap-2">
+                <MessageSquareText aria-hidden className="size-4 shrink-0 text-primary" />
+                <p className="text-sm font-semibold">O que o Assistente Vezo faz</p>
+              </div>
+              <ul className="space-y-1.5 text-xs text-muted-foreground sm:text-sm">
+                <li className="flex items-start gap-2">
+                  <FileText aria-hidden className="mt-0.5 size-4 shrink-0 text-primary" />
+                  <span>
+                    <strong className="text-foreground">Dúvidas em documentos:</strong> consulta
+                    editais, grades, prints e áudios mostrando a fonte exata.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <CalendarPlus aria-hidden className="mt-0.5 size-4 shrink-0 text-primary" />
+                  <span>
+                    <strong className="text-foreground">Alterações na agenda:</strong> adiciona,
+                    remarca ou remove compromissos por texto ou arquivo, sempre com sua confirmação.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Target aria-hidden className="mt-0.5 size-4 shrink-0 text-primary" />
+                  <span>
+                    <strong className="text-foreground">Plano de estudos:</strong> distribui suas
+                    metas nos horários livres protegendo sono e compromissos fixos.
+                  </span>
+                </li>
+              </ul>
+              <p className="border-t pt-2 text-xs text-muted-foreground">
+                O Vezo não é um chat genérico: para perguntas fora dos seus documentos e rotina
+                (como assuntos do dia a dia), ele prefere se abster a inventar resposta.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2" aria-label="Sugestões de perguntas">
+              {activeSuggestions.map((suggestion) => (
+                <Button
+                  key={suggestion}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-auto min-h-11 max-w-full bg-card py-2 whitespace-normal text-left"
+                  disabled={pending}
+                  onClick={() => void send(suggestion)}
+                >
+                  {suggestion}
+                </Button>
+              ))}
+            </div>
           </div>
         )}
         {messages.map((message) => (
           <ChatMessage
             key={message.message_id}
             message={message}
+            scope={scope}
+            documentsCount={documents.length}
             goalsCount={goals.length}
             goalsById={goalsById}
             timeZone={timeZone}
             optimizingDirect={optimizingDirect}
             onDirectOptimize={(id) => void handleDirectOptimize(id)}
+            onSwitchScope={handleScopeChange}
+            onQuickAsk={(prompt) => void send(prompt)}
             onSessionExpired={onSessionExpired}
           />
         ))}
@@ -735,23 +838,6 @@ function AuthenticatedChat({
           )}
         </Alert>
       )}
-      {messages.length === 0 && (
-        <div className="flex flex-wrap gap-2" aria-label="Sugestões de perguntas">
-          {activeSuggestions.map((suggestion) => (
-            <Button
-              key={suggestion}
-              type="button"
-              size="sm"
-              variant="outline"
-              className="h-auto min-h-11 max-w-full whitespace-normal text-left"
-              disabled={pending}
-              onClick={() => void send(suggestion)}
-            >
-              {suggestion}
-            </Button>
-          ))}
-        </div>
-      )}
       <form onSubmit={submit} className="shrink-0 space-y-1.5 lg:space-y-2">
         <label htmlFor="vezo-chat-input" className="sr-only text-sm font-medium sm:not-sr-only">
           Sua pergunta
@@ -770,8 +856,8 @@ function AuthenticatedChat({
             disabled={pending}
             placeholder={
               scope === "private"
-                ? "Pergunte sobre seus documentos ou peça para alterar a agenda…"
-                : "Pergunte ao Vezo…"
+                ? "Pergunte sobre seus arquivos, ajuste a agenda ou planeje estudos…"
+                : "Pergunte sobre o Acervo Demo, ajuste a agenda ou planeje estudos…"
             }
             aria-describedby="vezo-chat-hint"
             className="min-h-11 min-w-0 flex-1 resize-y bg-transparent p-1.5 text-base outline-none placeholder:text-muted-foreground sm:min-h-16 sm:p-2"
@@ -810,7 +896,7 @@ export function ChatPanel({ className }: { className?: string }) {
           Assistente Vezo
         </h2>
         <p className="text-xs text-muted-foreground sm:text-sm">
-          Respostas com fontes citadas. Nenhuma mudança na agenda sem sua confirmação.
+          Responde com fontes dos documentos e organiza sua rotina — sempre com sua confirmação.
         </p>
       </header>
       {state.status === "loading" && <PageSkeleton label="Verificando sessão…" />}

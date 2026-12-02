@@ -11,7 +11,12 @@ import {
 } from "react";
 
 import { ApiError, api, isApiError } from "@/lib/api";
-import type { SessionCreateRequest, SessionResponse } from "@/types/api";
+import type {
+  SessionCreateRequest,
+  SessionPreferences,
+  SessionResponse,
+  SessionRevokeResponse,
+} from "@/types/api";
 
 /**
  * Estado global da sessão do PWA.
@@ -27,10 +32,43 @@ export type SessionState =
 
 interface SessionContextValue {
   state: SessionState;
+  /** Aviso quando uma sessão anterior neste navegador não foi mais encontrada no servidor. */
+  sessionExpiredNotice: boolean;
+  clearSessionExpiredNotice: () => void;
+  /** Aviso após o usuário revogar explicitamente o consentimento LGPD. */
+  sessionRevokedNotice: boolean;
+  clearSessionRevokedNotice: () => void;
   /** Revalida a sessão no backend (ex.: após voltar a ficar online). */
-  refresh: () => Promise<void>;
-  /** Cria a sessão (POST /sessions) — o backend devolve o cookie HttpOnly. */
+  refresh: (options?: { silent?: boolean }) => Promise<void>;
+  /** Cria a sessão (POST /sessions) — o backend devolve o cookie HttpOnly persistente. */
   createSession: (body?: SessionCreateRequest) => Promise<SessionResponse>;
+  /** Atualiza as preferências em memória após PUT/PATCH /preferences (evita flicker). */
+  setPreferences: (preferences: SessionPreferences) => void;
+  /** Revoga o consentimento LGPD (DELETE /sessions/me), apaga dados e volta para anônimo. */
+  revokeSession: () => Promise<SessionRevokeResponse>;
+}
+
+const SESSION_HINT_KEY = "vezo_session_initialized";
+
+function readSessionHint(): boolean {
+  try {
+    return typeof window !== "undefined" && window.localStorage.getItem(SESSION_HINT_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeSessionHint(active: boolean) {
+  try {
+    if (typeof window === "undefined") return;
+    if (active) {
+      window.localStorage.setItem(SESSION_HINT_KEY, "1");
+    } else {
+      window.localStorage.removeItem(SESSION_HINT_KEY);
+    }
+  } catch {
+    // Storage indisponível (ex.: modo privado restrito) — segue normalmente.
+  }
 }
 
 const SessionContext = createContext<SessionContextValue | null>(null);
@@ -41,13 +79,26 @@ function toApiError(error: unknown): ApiError {
     : new ApiError(0, "unknown", "Não foi possível verificar sua sessão.");
 }
 
-async function fetchSessionState(signal?: AbortSignal): Promise<SessionState> {
+async function fetchSessionState(signal?: AbortSignal): Promise<{
+  state: SessionState;
+  expired: boolean;
+}> {
   try {
     const session = await api.sessions.me(signal);
-    return { status: "authenticated", session };
+    if (!session.preferences.consent_accepted) {
+      writeSessionHint(false);
+      return { state: { status: "anonymous" }, expired: false };
+    }
+    writeSessionHint(true);
+    return { state: { status: "authenticated", session }, expired: false };
   } catch (error) {
-    if (isApiError(error) && error.kind === "unauthorized") {
-      return { status: "anonymous" };
+    if (
+      isApiError(error) &&
+      (error.kind === "unauthorized" || error.kind === "forbidden")
+    ) {
+      const hadSession = readSessionHint();
+      writeSessionHint(false);
+      return { state: { status: "anonymous" }, expired: hadSession };
     }
     throw error;
   }
@@ -55,11 +106,27 @@ async function fetchSessionState(signal?: AbortSignal): Promise<SessionState> {
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<SessionState>({ status: "loading" });
+  const [sessionExpiredNotice, setSessionExpiredNotice] = useState(false);
+  const [sessionRevokedNotice, setSessionRevokedNotice] = useState(false);
 
-  const refresh = useCallback(async () => {
-    setState({ status: "loading" });
+  const clearSessionExpiredNotice = useCallback(() => {
+    setSessionExpiredNotice(false);
+  }, []);
+
+  const clearSessionRevokedNotice = useCallback(() => {
+    setSessionRevokedNotice(false);
+  }, []);
+
+  const refresh = useCallback(async (options?: { silent?: boolean }) => {
+    if (!options?.silent) {
+      setState({ status: "loading" });
+    }
     try {
-      setState(await fetchSessionState());
+      const result = await fetchSessionState();
+      setState(result.state);
+      if (result.expired) {
+        setSessionExpiredNotice(true);
+      }
     } catch (error) {
       setState({ status: "error", error: toApiError(error) });
     }
@@ -68,7 +135,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const controller = new AbortController();
     fetchSessionState(controller.signal)
-      .then(setState)
+      .then((result) => {
+        setState(result.state);
+        if (result.expired) {
+          setSessionExpiredNotice(true);
+        }
+      })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setState({ status: "error", error: toApiError(error) });
@@ -79,13 +151,56 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const createSession = useCallback(async (body: SessionCreateRequest = {}) => {
     const session = await api.sessions.create(body);
     // O token também vem no corpo, mas é descartado: o cookie HttpOnly é a fonte.
+    writeSessionHint(true);
+    setSessionExpiredNotice(false);
+    setSessionRevokedNotice(false);
     setState({ status: "authenticated", session: { ...session, session_token: null } });
     return session;
   }, []);
 
+  const setPreferences = useCallback((preferences: SessionPreferences) => {
+    setState((current) =>
+      current.status === "authenticated"
+        ? {
+            status: "authenticated",
+            session: { ...current.session, preferences },
+          }
+        : current,
+    );
+  }, []);
+
+  const revokeSession = useCallback(async () => {
+    const result = await api.sessions.revoke();
+    writeSessionHint(false);
+    setSessionExpiredNotice(false);
+    setSessionRevokedNotice(true);
+    setState({ status: "anonymous" });
+    return result;
+  }, []);
+
   const value = useMemo(
-    () => ({ state, refresh, createSession }),
-    [state, refresh, createSession],
+    () => ({
+      state,
+      sessionExpiredNotice,
+      clearSessionExpiredNotice,
+      sessionRevokedNotice,
+      clearSessionRevokedNotice,
+      refresh,
+      createSession,
+      setPreferences,
+      revokeSession,
+    }),
+    [
+      state,
+      sessionExpiredNotice,
+      clearSessionExpiredNotice,
+      sessionRevokedNotice,
+      clearSessionRevokedNotice,
+      refresh,
+      createSession,
+      setPreferences,
+      revokeSession,
+    ],
   );
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

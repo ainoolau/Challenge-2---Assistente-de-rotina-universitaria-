@@ -3,8 +3,8 @@
 import { Lock } from "lucide-react";
 import { useId } from "react";
 
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { TimePickerField } from "@/components/ui/time-picker-field";
 
 import { ChoiceGroup, FieldMessage, selectClassName } from "./onboarding-fields";
 import {
@@ -79,34 +79,32 @@ export function StepWellbeing({
           Nada será agendado nesse intervalo, nem pelo assistente. Pode atravessar a meia-noite
           (ex.: 22:00 às 06:00).
         </p>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="flex flex-col gap-2">
             <Label htmlFor={ids.sleepStart}>Dormir às</Label>
-            <Input
+            <TimePickerField
               id={ids.sleepStart}
-              type="time"
+              label="Dormir às"
               value={draft.sleepStart}
-              onChange={(event) => onChange({ sleepStart: event.target.value })}
-              aria-invalid={errors.sleepStart ? true : undefined}
-              aria-describedby={[ids.sleepHint, errors.sleepStart ? ids.sleepStartError : ""]
+              onChange={(sleepStart) => onChange({ sleepStart })}
+              invalid={Boolean(errors.sleepStart)}
+              describedBy={[ids.sleepHint, errors.sleepStart ? ids.sleepStartError : ""]
                 .filter(Boolean)
                 .join(" ")}
-              className="font-mono tabular-nums"
             />
             <FieldMessage id={ids.sleepStartError}>{errors.sleepStart}</FieldMessage>
           </div>
           <div className="flex flex-col gap-2">
             <Label htmlFor={ids.sleepEnd}>Acordar às</Label>
-            <Input
+            <TimePickerField
               id={ids.sleepEnd}
-              type="time"
+              label="Acordar às"
               value={draft.sleepEnd}
-              onChange={(event) => onChange({ sleepEnd: event.target.value })}
-              aria-invalid={errors.sleepEnd ? true : undefined}
-              aria-describedby={[ids.sleepHint, errors.sleepEnd ? ids.sleepEndError : ""]
+              onChange={(sleepEnd) => onChange({ sleepEnd })}
+              invalid={Boolean(errors.sleepEnd)}
+              describedBy={[ids.sleepHint, errors.sleepEnd ? ids.sleepEndError : ""]
                 .filter(Boolean)
                 .join(" ")}
-              className="font-mono tabular-nums"
             />
             <FieldMessage id={ids.sleepEndError}>{errors.sleepEnd}</FieldMessage>
           </div>
