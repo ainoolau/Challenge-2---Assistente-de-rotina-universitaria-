@@ -19,6 +19,49 @@ from docx import Document
 from dotenv import load_dotenv
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from .limits import (
+    MAX_AUDIO_SECONDS,
+    MAX_CHARS_BY_EXT,
+    MAX_CHUNKS_BY_EXT,
+    MAX_DOCX_COMPRESSION_RATIO,
+    MAX_DOCX_UNCOMPRESSED_BYTES,
+    MAX_IMAGE_PIXELS,
+    MAX_IMAGE_SIDE,
+    MAX_IMAGE_UPSCALED_SIDE,
+    MAX_PDF_OCR_PAGES,
+    MAX_PDF_PAGES,
+    MAX_PRIVATE_CHUNKS,
+    MAX_PRIVATE_DOCUMENTS,
+    MAX_UPLOAD_BYTES_BY_EXT,
+    MIN_AUDIO_SECONDS,
+    ExtractionValidationError,
+)
+
+__all__ = [
+    "ExtractionValidationError",
+    "MAX_AUDIO_SECONDS",
+    "MAX_CHARS_BY_EXT",
+    "MAX_CHUNKS_BY_EXT",
+    "MAX_DOCX_COMPRESSION_RATIO",
+    "MAX_DOCX_UNCOMPRESSED_BYTES",
+    "MAX_IMAGE_PIXELS",
+    "MAX_IMAGE_SIDE",
+    "MAX_IMAGE_UPSCALED_SIDE",
+    "MAX_PDF_OCR_PAGES",
+    "MAX_PDF_PAGES",
+    "MAX_PRIVATE_CHUNKS",
+    "MAX_PRIVATE_DOCUMENTS",
+    "MAX_UPLOAD_BYTES_BY_EXT",
+    "MIN_AUDIO_SECONDS",
+    "carregar_modelo_whisper",
+    "extrair_paginas_pdf",
+    "extrair_texto_imagem",
+    "extrair_texto_pdf",
+    "extrair_texto_word",
+    "transcrever_audio",
+    "transcrever_audio_com_tempos",
+]
+
 # Carrega as configurações do arquivo .env
 RAIZ = Path(__file__).resolve().parents[2]
 load_dotenv(RAIZ / ".env")
@@ -29,70 +72,7 @@ caminho_tesseract = os.getenv("TESSERACT_CMD")
 if caminho_tesseract:
     pytesseract.pytesseract.tesseract_cmd = caminho_tesseract
 
-
-class ExtractionValidationError(ValueError):
-    """Erro determinístico de validação de arquivo/conteúdo (mapeado para HTTP 422)."""
-
-
-# Limites realistas por tipo de arquivo (compatíveis com teto de 4,5 MB da Vercel Hobby)
-MAX_UPLOAD_BYTES_BY_EXT: dict[str, int] = {
-    ".txt": 1 * 1024 * 1024,
-    ".docx": 3 * 1024 * 1024,
-    ".pdf": 4 * 1024 * 1024,
-    ".png": 4 * 1024 * 1024,
-    ".jpg": 4 * 1024 * 1024,
-    ".jpeg": 4 * 1024 * 1024,
-    ".ogg": 4 * 1024 * 1024,
-    ".mp3": 4 * 1024 * 1024,
-    ".wav": 4 * 1024 * 1024,
-    ".webm": 4 * 1024 * 1024,
-    ".m4a": 4 * 1024 * 1024,
-}
-
-MAX_CHARS_BY_EXT: dict[str, int] = {
-    ".txt": 60_000,
-    ".docx": 80_000,
-    ".pdf": 100_000,
-    ".png": 20_000,
-    ".jpg": 20_000,
-    ".jpeg": 20_000,
-    ".ogg": 15_000,
-    ".mp3": 15_000,
-    ".wav": 15_000,
-    ".webm": 15_000,
-    ".m4a": 15_000,
-}
-
-MAX_CHUNKS_BY_EXT: dict[str, int] = {
-    ".txt": 150,
-    ".docx": 150,
-    ".pdf": 200,
-    ".png": 60,
-    ".jpg": 60,
-    ".jpeg": 60,
-    ".ogg": 60,
-    ".mp3": 60,
-    ".wav": 60,
-    ".webm": 60,
-    ".m4a": 60,
-}
-
-MAX_PRIVATE_DOCUMENTS = 10
-MAX_PRIVATE_CHUNKS = 500
-
-MAX_PDF_PAGES = 25
-MAX_PDF_OCR_PAGES = 10
-
-MAX_IMAGE_PIXELS = 16_000_000
-MAX_IMAGE_SIDE = 4500
-MAX_IMAGE_UPSCALED_SIDE = 3200
 Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
-
-MIN_AUDIO_SECONDS = 0.8
-MAX_AUDIO_SECONDS = 120.0
-
-MAX_DOCX_UNCOMPRESSED_BYTES = 25 * 1024 * 1024
-MAX_DOCX_COMPRESSION_RATIO = 20.0
 
 _VALID_OCR_TOKEN_RE = re.compile(
     r"(?:[A-Za-zÀ-ÖØ-öø-ÿ]{3,}|\d{1,2}[:/hH]\d{2}|\d{1,2}/\d{1,2})"

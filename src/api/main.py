@@ -1250,12 +1250,12 @@ def create_app(
     ) -> DocumentUploadResponse:
         from qdrant_client import models
 
-        from src.data_pipeline.extractors import (
+        from src.data_pipeline.ingestion import ensure_payload_indexes, ingest_files
+        from src.data_pipeline.limits import (
             MAX_PRIVATE_CHUNKS,
             MAX_PRIVATE_DOCUMENTS,
             MAX_UPLOAD_BYTES_BY_EXT,
         )
-        from src.data_pipeline.ingestion import ensure_payload_indexes, ingest_files
         from src.data_pipeline.retrieval import get_client, load_embedder
 
         filename = Path((file.filename or "").replace("\\", "/")).name

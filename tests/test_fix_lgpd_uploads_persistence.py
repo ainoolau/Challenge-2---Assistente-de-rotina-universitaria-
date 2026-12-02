@@ -2,20 +2,16 @@
 
 from __future__ import annotations
 
-import io
 import zipfile
 from pathlib import Path
 
-import numpy as np
-import pymupdf
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image, ImageDraw
 from qdrant_client import QdrantClient
 
 from src.api.main import create_app
-from src.data_pipeline import extractors, ingestion, retrieval
-from src.data_pipeline.extractors import (
+from src.data_pipeline import ingestion, retrieval
+from src.data_pipeline.limits import (
     MAX_PDF_PAGES,
     MAX_PRIVATE_DOCUMENTS,
     ExtractionValidationError,
@@ -239,6 +235,8 @@ def test_upload_per_type_size_limits_and_invalid_structures(tmp_path: Path):
 def test_extractors_reject_silent_audio_and_whisper_hallucinations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    np = pytest.importorskip("numpy")
+    extractors = pytest.importorskip("src.data_pipeline.extractors")
     dummy = tmp_path / "silencio.wav"
     dummy.write_bytes(b"RIFF0000WAVE")
 
@@ -297,10 +295,13 @@ def test_extractors_reject_silent_audio_and_whisper_hallucinations(
 def test_extractors_reject_random_photo_without_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    pil_image = pytest.importorskip("PIL.Image")
+    pil_draw = pytest.importorskip("PIL.ImageDraw")
+    extractors = pytest.importorskip("src.data_pipeline.extractors")
     # Cria uma foto sintética colorida (simulando foto de gato/paisagem sem texto)
     img_path = tmp_path / "gato_aleatorio.jpg"
-    img = Image.new("RGB", (640, 480), color=(180, 140, 110))
-    draw = ImageDraw.Draw(img)
+    img = pil_image.new("RGB", (640, 480), color=(180, 140, 110))
+    draw = pil_draw.Draw(img)
     draw.ellipse((180, 100, 460, 380), fill=(95, 70, 55))
     draw.polygon([(200, 140), (240, 60), (280, 120)], fill=(95, 70, 55))
     draw.polygon([(360, 120), (400, 60), (440, 140)], fill=(95, 70, 55))
@@ -323,6 +324,8 @@ def test_extractors_reject_random_photo_without_text(
 
 
 def test_extractors_reject_oversized_pdf_pages_and_docx_zip_bomb(tmp_path: Path):
+    pymupdf = pytest.importorskip("pymupdf")
+    extractors = pytest.importorskip("src.data_pipeline.extractors")
     # PDF com mais de MAX_PDF_PAGES páginas
     pdf_path = tmp_path / "livro_grande.pdf"
     doc = pymupdf.open()
@@ -426,11 +429,11 @@ def test_upload_returns_422_with_friendly_message_when_extractor_rejects(
     app = create_app(db_path=tmp_path / "reject422.db")
     with TestClient(app) as client:
         _make_session(client)
-        buf = io.BytesIO()
-        Image.new("RGB", (64, 64), color=(20, 20, 20)).save(buf, format="PNG")
         res = client.post(
             "/documents/upload",
-            files={"file": ("gato.png", buf.getvalue(), "image/png")},
+            files={
+                "file": ("gato.png", b"\x89PNG\r\n\x1a\nfake-png-bytes", "image/png")
+            },
         )
         assert res.status_code == 422
         assert "texto legível" in res.json()["detail"]

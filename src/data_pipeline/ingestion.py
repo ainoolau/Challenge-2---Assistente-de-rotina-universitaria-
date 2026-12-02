@@ -19,6 +19,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 from uuid import NAMESPACE_URL, uuid5
 
+from .limits import (
+    MAX_CHARS_BY_EXT,
+    MAX_CHUNKS_BY_EXT,
+    ExtractionValidationError,
+)
 from .sanitizer import (
     CORPUS_SCOPE_INSTITUTIONAL,
     CORPUS_SCOPE_PRIVATE,
@@ -466,8 +471,6 @@ def extrair_segmentos(arquivo: Path) -> list[tuple[str, str]]:
     extensao = arquivo.suffix.lower()
 
     if extensao == ".txt":
-        from .extractors import MAX_CHARS_BY_EXT, ExtractionValidationError
-
         raw = arquivo.read_bytes()
         if b"\x00" in raw:
             raise ExtractionValidationError(
@@ -786,8 +789,6 @@ def ingest_files(
                     continue
 
                 if corpus_scope == CORPUS_SCOPE_PRIVATE:
-                    from .extractors import MAX_CHUNKS_BY_EXT, ExtractionValidationError
-
                     max_chunks = MAX_CHUNKS_BY_EXT.get(arquivo.suffix.lower(), 150)
                     if len(chunks) > max_chunks:
                         raise ExtractionValidationError(
@@ -872,8 +873,6 @@ def ingest_files(
             except PermissionError:
                 raise
             except ValueError as erro:
-                from .extractors import ExtractionValidationError
-
                 summary.failed_files += 1
                 if isinstance(erro, ExtractionValidationError):
                     msg = str(erro)
