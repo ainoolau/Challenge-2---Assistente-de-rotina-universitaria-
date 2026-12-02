@@ -6,6 +6,7 @@ import hashlib
 import json
 import secrets
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -71,24 +72,29 @@ class VezoStore:
     def __init__(self, db_path: str | Path = "data/vezo.db") -> None:
         self.db_path = Path(db_path)
         self._schema_initialized = False
+        self._lock = threading.RLock()
 
     @contextmanager
     def _connect(self, *, ensure_schema: bool = True) -> Iterator[sqlite3.Connection]:
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.db_path, timeout=10.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON;")
-        try:
-            if ensure_schema and not self._schema_initialized:
-                self._init_schema_on_conn(conn)
-                self._schema_initialized = True
-            yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+        with self._lock:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(self.db_path, timeout=15.0)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON;")
+            conn.execute("PRAGMA busy_timeout = 15000;")
+            conn.execute("PRAGMA journal_mode = DELETE;")
+            conn.execute("PRAGMA synchronous = FULL;")
+            try:
+                if ensure_schema and not self._schema_initialized:
+                    self._init_schema_on_conn(conn)
+                    self._schema_initialized = True
+                yield conn
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
 
     def _init_schema_on_conn(self, conn: sqlite3.Connection) -> None:
         conn.executescript(
@@ -252,7 +258,7 @@ class VezoStore:
     def create_session(
         self, payload: SessionCreateRequest | None = None
     ) -> tuple[SessionRecord, str]:
-        req = payload or SessionCreateRequest()
+        req = payload or SessionCreateRequest(consent_accepted=True)
         session_id = f"sess-{uuid4().hex}"
         raw_token = secrets.token_urlsafe(32)
         token_hash = hash_session_token(raw_token)
@@ -343,6 +349,15 @@ class VezoStore:
             ).fetchone()
         assert row is not None
         return self._row_to_session(row)
+
+    def delete_session(self, session_id: str) -> bool:
+        """Remove a sessão e todos os registros vinculados via ON DELETE CASCADE."""
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM sessions WHERE session_id = ?",
+                (session_id,),
+            )
+        return cur.rowcount > 0
 
     # --- CRUD DE AGENDA ---
 

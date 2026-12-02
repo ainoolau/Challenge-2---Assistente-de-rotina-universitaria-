@@ -96,6 +96,7 @@ class IngestionSummary:
     points_in_collection: int = 0
     pii_redactions: dict[str, int] = field(default_factory=dict)
     quality_warnings: list[str] = field(default_factory=list)
+    validation_errors: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
 
@@ -465,7 +466,24 @@ def extrair_segmentos(arquivo: Path) -> list[tuple[str, str]]:
     extensao = arquivo.suffix.lower()
 
     if extensao == ".txt":
-        texto = arquivo.read_text(encoding="utf-8-sig").strip()
+        from .extractors import MAX_CHARS_BY_EXT, ExtractionValidationError
+
+        raw = arquivo.read_bytes()
+        if b"\x00" in raw:
+            raise ExtractionValidationError(
+                "Arquivo TXT inválido ou binário. Envie um arquivo de texto simples UTF-8."
+            )
+        try:
+            texto = raw.decode("utf-8-sig").strip()
+        except UnicodeDecodeError as exc:
+            raise ExtractionValidationError(
+                "Não foi possível decodificar o arquivo TXT como texto UTF-8."
+            ) from exc
+        if len(texto) > MAX_CHARS_BY_EXT[".txt"]:
+            raise ExtractionValidationError(
+                "Este arquivo TXT excede o limite de texto suportado. "
+                "Envie apenas os trechos relevantes."
+            )
         return [("documento", texto)] if texto else []
 
     from .extractors import (
@@ -641,6 +659,7 @@ def ingest_files(
     qdrant_url: str | None = None,
     client: QdrantClient | None = None,
     embedder: Embedder | None = None,
+    embedder_factory: Callable[[], Embedder] | None = None,
     segment_extractor: Callable[[Path], list[tuple[str, str]]] | None = None,
 ) -> IngestionSummary:
     """Executa ingestão batch idempotente com metadados de citação e sanitização PII."""
@@ -740,14 +759,17 @@ def ingest_files(
                 hashes_lote.add(file_hash)
 
                 if modelo is None:
-                    from sentence_transformers import SentenceTransformer
+                    if embedder_factory is not None:
+                        modelo = embedder_factory()
+                    else:
+                        from sentence_transformers import SentenceTransformer
 
-                    modelo = SentenceTransformer(MODELO_NOME)
+                        modelo = SentenceTransformer(MODELO_NOME)
                 tokenizer = getattr(modelo, "tokenizer", None)
                 if tokenizer is None:
                     # A test embedder can expose only encode(); production
                     # SentenceTransformer must supply the actual tokenizer.
-                    if embedder is None:
+                    if embedder is None and embedder_factory is None:
                         raise RuntimeError("Tokenizador MiniLM indisponível.")
                 task_type = identificar_tipo(arquivo)
                 chunks = dividir_segmentos(
@@ -762,6 +784,16 @@ def ingest_files(
                     summary.failed_files += 1
                     summary.errors.append(f"Nenhum chunk gerado: {arquivo.name}")
                     continue
+
+                if corpus_scope == CORPUS_SCOPE_PRIVATE:
+                    from .extractors import MAX_CHUNKS_BY_EXT, ExtractionValidationError
+
+                    max_chunks = MAX_CHUNKS_BY_EXT.get(arquivo.suffix.lower(), 150)
+                    if len(chunks) > max_chunks:
+                        raise ExtractionValidationError(
+                            f"Este arquivo gerou {len(chunks)} trechos (limite: {max_chunks}). "
+                            "Envie um documento mais objetivo com as páginas necessárias."
+                        )
 
                 source_key = (
                     arquivo.name
@@ -839,6 +871,18 @@ def ingest_files(
                 summary.total_chunks_upserted += len(pontos)
             except PermissionError:
                 raise
+            except ValueError as erro:
+                from .extractors import ExtractionValidationError
+
+                summary.failed_files += 1
+                if isinstance(erro, ExtractionValidationError):
+                    msg = str(erro)
+                    summary.validation_errors.append(msg)
+                    summary.errors.append(msg)
+                else:
+                    summary.errors.append(
+                        f"Erro ao processar {arquivo.name}: {type(erro).__name__}"
+                    )
             except Exception as erro:
                 summary.failed_files += 1
                 summary.errors.append(

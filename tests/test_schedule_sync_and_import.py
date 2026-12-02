@@ -76,7 +76,8 @@ class _FakeImportLLM:
 
 
 def _create_session(client: TestClient, **body: Any) -> dict[str, Any]:
-    resp = client.post("/sessions", json=body or None)
+    payload = {"consent_accepted": True, **body}
+    resp = client.post("/sessions", json=payload)
     assert resp.status_code == 201, resp.text
     return resp.json()
 

@@ -70,6 +70,15 @@ class SessionCreateRequest(Contract):
     min_block_minutes: int = Field(default=30, ge=1, le=60)
     consent_accepted: bool = False
 
+    @field_validator("consent_accepted")
+    @classmethod
+    def consent_must_be_true(cls, value: bool) -> bool:
+        if value is not True:
+            raise ValueError(
+                "O consentimento explícito (LGPD) é obrigatório para iniciar uma sessão."
+            )
+        return value
+
     @field_validator("timezone")
     @classmethod
     def valid_timezone(cls, value: str) -> str:
@@ -121,6 +130,13 @@ class SessionResponse(Contract):
         "Sessão de MVP com token opaco (cookie HttpOnly / X-Session-Token); "
         "não substitui autenticação completa de produção."
     )
+
+
+class SessionRevokeResponse(Contract):
+    status: Literal["revoked"] = "revoked"
+    session_deleted: bool = True
+    qdrant_points_deleted: int = Field(default=0, ge=0)
+    message: str
 
 
 class ScheduleItemCreate(Interval):
@@ -234,6 +250,12 @@ class DocumentUploadResponse(Contract):
 class DocumentItem(Contract):
     filename: str
     created_at: str | None = None
+
+
+class DocumentDeleteResponse(Contract):
+    filename: str
+    deleted_points: int = Field(default=0, ge=0)
+    message: str
 
 
 ScheduleImportAction = Literal["add", "update", "remove"]

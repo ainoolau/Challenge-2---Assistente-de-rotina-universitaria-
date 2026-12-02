@@ -45,7 +45,8 @@ def api_client(tmp_path: Path):
 
 
 def _create_session(client: TestClient, **body) -> dict:
-    resp = client.post("/sessions", json=body or None)
+    payload = {"consent_accepted": True, **body}
+    resp = client.post("/sessions", json=payload)
     assert resp.status_code == 201
     return resp.json()
 

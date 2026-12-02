@@ -52,6 +52,7 @@ from src.core.schemas import (
 
 from .dependencies import (
     SESSION_COOKIE_NAME,
+    AuthenticatedSessionDep,
     DefaultOrchestratorManager,
     OrchestratorProvider,
     ServiceUnavailableError,
@@ -69,6 +70,7 @@ from .schemas import (
     ChatQueryRequest,
     ChatQueryResponse,
     CitationItem,
+    DocumentDeleteResponse,
     DocumentItem,
     DocumentUploadResponse,
     HealthResponse,
@@ -89,6 +91,7 @@ from .schemas import (
     SessionCreateRequest,
     SessionPreferences,
     SessionResponse,
+    SessionRevokeResponse,
 )
 from .storage import (
     ProposalStateError,
@@ -97,6 +100,46 @@ from .storage import (
 )
 
 ICS_MAX_HORIZON_DAYS = 366
+DEFAULT_SESSION_COOKIE_MAX_AGE = 30 * 24 * 60 * 60  # 30 dias
+
+
+def _cookie_settings() -> tuple[bool, int]:
+    cookie_secure = os.getenv("VEZO_COOKIE_SECURE", "false").lower() == "true"
+    raw_max_age = os.getenv("VEZO_COOKIE_MAX_AGE", str(DEFAULT_SESSION_COOKIE_MAX_AGE))
+    try:
+        max_age = max(60, int(raw_max_age))
+    except ValueError:
+        max_age = DEFAULT_SESSION_COOKIE_MAX_AGE
+    return cookie_secure, max_age
+
+
+def _set_session_cookie(response: Response, raw_token: str) -> None:
+    cookie_secure, max_age = _cookie_settings()
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=raw_token,
+        max_age=max_age,
+        httponly=True,
+        samesite="lax",
+        secure=cookie_secure,
+        path="/",
+    )
+
+
+def _clear_session_cookie(response: Response) -> None:
+    cookie_secure, _ = _cookie_settings()
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        samesite="lax",
+        secure=cookie_secure,
+        httponly=True,
+    )
+
+
+def _format_mb_limit(limit_bytes: int) -> str:
+    mb = limit_bytes / (1024 * 1024)
+    return f"{int(mb)} MB" if mb.is_integer() else f"{mb:.1f} MB"
 
 
 def _probe_qdrant_health(timeout: float = 2.0) -> tuple[bool, bool]:
@@ -248,6 +291,40 @@ def _items_to_flexible_blocks(
     return blocks
 
 
+class _NoStoreAuthenticatedMiddleware:
+    """Middleware ASGI puro que evita cache de respostas autenticadas (sem BaseHTTPMiddleware)."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http" or scope.get("path") in ("/", "/health"):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message: dict[str, Any]) -> None:
+            if message.get("type") == "http.response.start":
+                headers: list[tuple[bytes, bytes]] = list(message.get("headers", []))
+                lower_keys = {k.lower() for k, _ in headers}
+                if b"cache-control" not in lower_keys:
+                    headers.append((b"cache-control", b"no-store, private"))
+                vary_idx = next(
+                    (i for i, (k, _) in enumerate(headers) if k.lower() == b"vary"),
+                    None,
+                )
+                if vary_idx is None:
+                    headers.append((b"vary", b"Cookie"))
+                elif b"cookie" not in headers[vary_idx][1].lower():
+                    headers[vary_idx] = (
+                        headers[vary_idx][0],
+                        headers[vary_idx][1] + b", Cookie",
+                    )
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
 def create_app(
     *,
     db_path: str | Path | None = None,
@@ -304,6 +381,7 @@ def create_app(
         allow_headers=["*"],
         expose_headers=["Content-Disposition"],
     )
+    app.add_middleware(_NoStoreAuthenticatedMiddleware)
 
     # =========================================================================
     # 1. HEALTH & SESSÕES (TASK-F4-02 #66)
@@ -342,16 +420,15 @@ def create_app(
         store_dep: StoreDep,
         payload: SessionCreateRequest | None = None,
     ) -> SessionResponse:
+        if payload is None or not payload.consent_accepted:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "O consentimento explícito (LGPD) é obrigatório para iniciar uma sessão."
+                ),
+            )
         session, raw_token = store_dep.create_session(payload)
-        cookie_secure = os.getenv("VEZO_COOKIE_SECURE", "false").lower() == "true"
-        response.set_cookie(
-            key=SESSION_COOKIE_NAME,
-            value=raw_token,
-            httponly=True,
-            samesite="lax",
-            secure=cookie_secure,
-            path="/",
-        )
+        _set_session_cookie(response, raw_token)
         return SessionResponse(
             session_id=session.session_id,
             session_token=raw_token,
@@ -361,13 +438,99 @@ def create_app(
         )
 
     @app.get("/sessions/me", response_model=SessionResponse, tags=["sessions"])
-    def get_current_session(session: SessionDep) -> SessionResponse:
+    def get_current_session(
+        request: Request,
+        response: Response,
+        session: AuthenticatedSessionDep,
+    ) -> SessionResponse:
+        cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
+        if cookie_token and session.preferences.consent_accepted:
+            # Sliding expiration: renova o cookie persistente para usuários ativos.
+            _set_session_cookie(response, cookie_token)
         return SessionResponse(
             session_id=session.session_id,
             session_token=None,
             schedule_version=session.schedule_version,
             preferences=session.preferences,
             created_at=session.created_at,
+        )
+
+    @app.delete(
+        "/sessions/me",
+        response_model=SessionRevokeResponse,
+        tags=["sessions"],
+    )
+    async def revoke_current_session(
+        response: Response,
+        session: AuthenticatedSessionDep,
+        store_dep: StoreDep,
+    ) -> SessionRevokeResponse:
+        """Revoga consentimento LGPD e apaga todos os dados da sessão (Qdrant + SQLite + cookie)."""
+        from qdrant_client import models
+
+        from src.data_pipeline.ingestion import ensure_payload_indexes
+        from src.data_pipeline.retrieval import get_client
+
+        def _purge_private_vectors() -> int:
+            try:
+                client = get_client()
+            except FileNotFoundError:
+                return 0
+            try:
+                if not client.collection_exists("vezo_user_private"):
+                    return 0
+                ensure_payload_indexes(client, "vezo_user_private")
+                user_filter = models.Filter(
+                    must=[
+                        models.FieldCondition(
+                            key="user_id",
+                            match=models.MatchValue(value=session.session_id),
+                        )
+                    ]
+                )
+                deleted = 0
+                offset = None
+                while True:
+                    points, offset = client.scroll(
+                        collection_name="vezo_user_private",
+                        scroll_filter=user_filter,
+                        limit=256,
+                        offset=offset,
+                        with_payload=False,
+                        with_vectors=False,
+                    )
+                    deleted += len(points)
+                    if offset is None:
+                        break
+                if deleted > 0:
+                    client.delete(
+                        collection_name="vezo_user_private",
+                        points_selector=models.FilterSelector(filter=user_filter),
+                        wait=True,
+                    )
+                return deleted
+            finally:
+                client.close()
+
+        try:
+            qdrant_deleted = await run_in_threadpool(_purge_private_vectors)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "Não foi possível apagar os documentos privados na base vetorial agora. "
+                    "Tente novamente em instantes para garantir exclusão completa."
+                ),
+            ) from exc
+
+        syncer.invalidate(session.session_id)
+        deleted = store_dep.delete_session(session.session_id)
+        _clear_session_cookie(response)
+        return SessionRevokeResponse(
+            status="revoked",
+            session_deleted=deleted,
+            qdrant_points_deleted=qdrant_deleted,
+            message="Consentimento revogado. Todos os dados da sua sessão foram apagados.",
         )
 
     @app.get("/preferences", response_model=SessionPreferences, tags=["preferences"])
@@ -381,9 +544,19 @@ def create_app(
         session: SessionDep,
         store_dep: StoreDep,
     ) -> SessionPreferences:
+        if payload.consent_accepted is False:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Não é possível desmarcar o consentimento e continuar usando o Vezo. "
+                    "Para revogar o consentimento e apagar seus dados, use DELETE /sessions/me."
+                ),
+            )
         merged_data = session.preferences.model_dump()
         updates = payload.model_dump(exclude_none=True)
         merged_data.update(updates)
+        merged_data["consent_accepted"] = True
+        merged_data["consent_timestamp"] = session.preferences.consent_timestamp
         try:
             validated = SessionPreferences.model_validate(merged_data)
         except ValidationError as exc:
@@ -1075,7 +1248,14 @@ def create_app(
     async def upload_document(
         session: SessionDep, file: Annotated[UploadFile, File()]
     ) -> DocumentUploadResponse:
-        from src.data_pipeline.ingestion import ingest_files
+        from qdrant_client import models
+
+        from src.data_pipeline.extractors import (
+            MAX_PRIVATE_CHUNKS,
+            MAX_PRIVATE_DOCUMENTS,
+            MAX_UPLOAD_BYTES_BY_EXT,
+        )
+        from src.data_pipeline.ingestion import ensure_payload_indexes, ingest_files
         from src.data_pipeline.retrieval import get_client, load_embedder
 
         filename = Path((file.filename or "").replace("\\", "/")).name
@@ -1084,29 +1264,23 @@ def create_app(
                 status_code=400,
                 detail="Nome de arquivo reservado para o espelho automático da agenda.",
             )
-        if not filename or Path(filename).suffix.lower() not in {
-            ".pdf",
-            ".txt",
-            ".docx",
-            ".png",
-            ".jpg",
-            ".jpeg",
-            ".ogg",
-            ".mp3",
-            ".wav",
-            ".webm",
-            ".m4a",
-        }:
+        ext = Path(filename).suffix.lower() if filename else ""
+        if not filename or ext not in MAX_UPLOAD_BYTES_BY_EXT:
             raise HTTPException(status_code=400, detail="Extensão de arquivo inválida.")
+        max_bytes = MAX_UPLOAD_BYTES_BY_EXT[ext]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / filename
             size = 0
             with path.open("wb") as output:
                 while chunk := await file.read(1024 * 1024):
                     size += len(chunk)
-                    if size > 10 * 1024 * 1024:
+                    if size > max_bytes:
                         raise HTTPException(
-                            status_code=413, detail="Arquivo excede 10 MB."
+                            status_code=413,
+                            detail=(
+                                f"Arquivo excede o limite de {_format_mb_limit(max_bytes)} "
+                                f"para arquivos {ext.upper()}."
+                            ),
                         )
                     output.write(chunk)
             if not size:
@@ -1114,7 +1288,63 @@ def create_app(
             try:
                 client = get_client(create_if_missing=True)
                 try:
-                    embedder = await run_in_threadpool(load_embedder)
+                    # Verifica cota de documentos e chunks privados da sessão antes de ingerir.
+                    if client.collection_exists("vezo_user_private"):
+                        ensure_payload_indexes(client, "vezo_user_private")
+                        existing_sources: set[str] = set()
+                        existing_other_chunks = 0
+                        offset = None
+                        while True:
+                            pts, offset = client.scroll(
+                                collection_name="vezo_user_private",
+                                scroll_filter=models.Filter(
+                                    must=[
+                                        models.FieldCondition(
+                                            key="user_id",
+                                            match=models.MatchValue(
+                                                value=session.session_id
+                                            ),
+                                        ),
+                                        models.FieldCondition(
+                                            key="corpus_scope",
+                                            match=models.MatchValue(value="private"),
+                                        ),
+                                    ]
+                                ),
+                                limit=256,
+                                offset=offset,
+                                with_payload=True,
+                                with_vectors=False,
+                            )
+                            for pt in pts:
+                                src = str((pt.payload or {}).get("source", ""))
+                                if not src or src == SCHEDULE_MIRROR_SOURCE:
+                                    continue
+                                existing_sources.add(src)
+                                if src != filename:
+                                    existing_other_chunks += 1
+                            if offset is None:
+                                break
+                        if (
+                            filename not in existing_sources
+                            and len(existing_sources) >= MAX_PRIVATE_DOCUMENTS
+                        ):
+                            raise HTTPException(
+                                status_code=422,
+                                detail=(
+                                    f"Limite de {MAX_PRIVATE_DOCUMENTS} arquivos na sessão atingido. "
+                                    "Remova um arquivo antigo em Meus Arquivos para enviar outro."
+                                ),
+                            )
+                        if existing_other_chunks >= MAX_PRIVATE_CHUNKS:
+                            raise HTTPException(
+                                status_code=422,
+                                detail=(
+                                    "Limite total de conteúdo da sessão atingido. "
+                                    "Remova arquivos antigos em Meus Arquivos para continuar."
+                                ),
+                            )
+
                     summary = await run_in_threadpool(
                         ingest_files,
                         [path],
@@ -1123,10 +1353,12 @@ def create_app(
                         corpus_scope="private",
                         target_collection_scope="private",
                         client=client,
-                        embedder=embedder,
+                        embedder_factory=load_embedder,
                     )
                 finally:
                     client.close()
+            except HTTPException:
+                raise
             except PermissionError as exc:
                 raise HTTPException(
                     status_code=403, detail="Operação de ingestão não permitida."
@@ -1138,14 +1370,107 @@ def create_app(
             if summary.failed_files or not (
                 summary.processed_files or summary.skipped_unchanged
             ):
-                raise HTTPException(
-                    status_code=422, detail="Não foi possível extrair texto do arquivo."
+                detail = (
+                    summary.validation_errors[0]
+                    if summary.validation_errors
+                    else "Não foi possível extrair texto legível do arquivo."
                 )
+                raise HTTPException(status_code=422, detail=detail)
             return DocumentUploadResponse(
                 filename=filename,
                 chunks=summary.total_chunks_upserted,
                 unchanged=bool(summary.skipped_unchanged),
             )
+
+    @app.delete(
+        "/documents/{filename:path}",
+        tags=["documents"],
+        response_model=DocumentDeleteResponse,
+    )
+    async def delete_document(
+        filename: str,
+        session: SessionDep,
+    ) -> DocumentDeleteResponse:
+        """Remove um documento enviado pelo usuário da coleção privada da sessão."""
+        from qdrant_client import models
+
+        from src.data_pipeline.ingestion import ensure_payload_indexes
+        from src.data_pipeline.retrieval import get_client
+
+        clean_name = Path(filename.replace("\\", "/")).name
+        if not clean_name or clean_name.lower() == SCHEDULE_MIRROR_SOURCE:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Nome de documento inválido para remoção.",
+            )
+
+        def _delete_points() -> int:
+            try:
+                client = get_client()
+            except FileNotFoundError:
+                return 0
+            try:
+                if not client.collection_exists("vezo_user_private"):
+                    return 0
+                ensure_payload_indexes(client, "vezo_user_private")
+                doc_filter = models.Filter(
+                    must=[
+                        models.FieldCondition(
+                            key="user_id",
+                            match=models.MatchValue(value=session.session_id),
+                        ),
+                        models.FieldCondition(
+                            key="corpus_scope",
+                            match=models.MatchValue(value="private"),
+                        ),
+                        models.FieldCondition(
+                            key="source",
+                            match=models.MatchValue(value=clean_name),
+                        ),
+                    ]
+                )
+                count = 0
+                offset = None
+                while True:
+                    pts, offset = client.scroll(
+                        collection_name="vezo_user_private",
+                        scroll_filter=doc_filter,
+                        limit=256,
+                        offset=offset,
+                        with_payload=False,
+                        with_vectors=False,
+                    )
+                    count += len(pts)
+                    if offset is None:
+                        break
+                if count > 0:
+                    client.delete(
+                        collection_name="vezo_user_private",
+                        points_selector=models.FilterSelector(filter=doc_filter),
+                        wait=True,
+                    )
+                return count
+            finally:
+                client.close()
+
+        try:
+            deleted_points = await run_in_threadpool(_delete_points)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Base de documentos indisponível no momento.",
+            ) from exc
+
+        if deleted_points == 0:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Documento não encontrado em Meus Arquivos.",
+            )
+        return DocumentDeleteResponse(
+            filename=clean_name,
+            deleted_points=deleted_points,
+            message=f'"{clean_name}" foi removido de Meus Arquivos.',
+        )
 
     @app.get("/documents", tags=["documents"], response_model=list[DocumentItem])
     def list_documents(session: SessionDep) -> list[DocumentItem]:
