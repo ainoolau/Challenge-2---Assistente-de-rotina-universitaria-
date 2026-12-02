@@ -8,6 +8,7 @@ import type { ApiError, ApiErrorKind } from "@/lib/api";
 
 const TITLES: Record<ApiErrorKind, string> = {
   unauthorized: "Sessão não encontrada",
+  forbidden: "Consentimento obrigatório",
   not_found: "Item não encontrado",
   conflict: "Alteração bloqueada",
   validation: "Revise os dados informados",

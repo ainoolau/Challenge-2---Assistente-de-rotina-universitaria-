@@ -151,6 +151,13 @@ export interface SessionResponse {
   auth_note: string;
 }
 
+export interface SessionRevokeResponse {
+  status: "revoked";
+  session_deleted: boolean;
+  qdrant_points_deleted: number;
+  message: string;
+}
+
 export interface ScheduleItemCreate extends Interval {
   label: string;
   kind?: ScheduleItemKind;
@@ -268,6 +275,12 @@ export interface DocumentUploadResponse {
 export interface DocumentItem {
   filename: string;
   created_at: string | null;
+}
+
+export interface DocumentDeleteResponse {
+  filename: string;
+  deleted_points: number;
+  message: string;
 }
 
 export type ScheduleImportAction = "add" | "update" | "remove";

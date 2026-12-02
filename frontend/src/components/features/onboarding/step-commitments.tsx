@@ -18,6 +18,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { TimePickerField } from "@/components/ui/time-picker-field";
 import { cn } from "@/lib/utils";
 
 import { MODALITY_LABELS, MODALITY_OPTIONS } from "../routine/schedule-utils";
@@ -434,30 +435,28 @@ function CommitmentEditor({
         </fieldset>
       )}
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-2">
           <Label htmlFor={ids.start}>Início</Label>
-          <Input
+          <TimePickerField
             id={ids.start}
-            type="time"
+            label="Início"
             value={draft.startTime}
-            onChange={(event) => patch({ startTime: event.target.value })}
-            aria-invalid={errors.startTime ? true : undefined}
-            aria-describedby={errors.startTime ? ids.startError : undefined}
-            className="font-mono tabular-nums"
+            onChange={(startTime) => patch({ startTime })}
+            invalid={Boolean(errors.startTime)}
+            describedBy={errors.startTime ? ids.startError : undefined}
           />
           <FieldMessage id={ids.startError}>{errors.startTime}</FieldMessage>
         </div>
         <div className="flex flex-col gap-2">
           <Label htmlFor={ids.end}>Término</Label>
-          <Input
+          <TimePickerField
             id={ids.end}
-            type="time"
+            label="Término"
             value={draft.endTime}
-            onChange={(event) => patch({ endTime: event.target.value })}
-            aria-invalid={errors.endTime ? true : undefined}
-            aria-describedby={errors.endTime ? ids.endError : undefined}
-            className="font-mono tabular-nums"
+            onChange={(endTime) => patch({ endTime })}
+            invalid={Boolean(errors.endTime)}
+            describedBy={errors.endTime ? ids.endError : undefined}
           />
           <FieldMessage id={ids.endError}>{errors.endTime}</FieldMessage>
         </div>

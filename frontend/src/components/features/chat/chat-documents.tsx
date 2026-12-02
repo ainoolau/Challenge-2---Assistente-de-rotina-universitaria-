@@ -3,19 +3,28 @@
 import {
   CalendarPlus,
   FileText,
+  FolderOpen,
   Image as ImageIcon,
   Loader2,
   Mic,
   Paperclip,
   RefreshCw,
   Square,
+  Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { api, isApiError } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type {
@@ -29,7 +38,23 @@ import { ChatImportProposal } from "./chat-import-proposal";
 
 const ACCEPTED_EXTENSIONS =
   ".pdf,.txt,.docx,.png,.jpg,.jpeg,.ogg,.mp3,.wav,.webm,.m4a";
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+const MAX_BYTES_BY_EXT: Record<string, number> = {
+  ".txt": 1 * 1024 * 1024,
+  ".docx": 3 * 1024 * 1024,
+  ".pdf": 4 * 1024 * 1024,
+  ".png": 4 * 1024 * 1024,
+  ".jpg": 4 * 1024 * 1024,
+  ".jpeg": 4 * 1024 * 1024,
+  ".ogg": 4 * 1024 * 1024,
+  ".mp3": 4 * 1024 * 1024,
+  ".wav": 4 * 1024 * 1024,
+  ".webm": 4 * 1024 * 1024,
+  ".m4a": 4 * 1024 * 1024,
+};
+
+const MAX_PRIVATE_DOCUMENTS = 10;
+const MIN_RECORDING_SECONDS = 1;
 const MAX_RECORDING_SECONDS = 120;
 
 const AUDIO_CANDIDATES: ReadonlyArray<{ mime: string; ext: string }> = [
@@ -72,11 +97,21 @@ function docIcon(filename: string) {
   return FileText;
 }
 
+function getFileExtension(filename: string): string {
+  const dot = filename.lastIndexOf(".");
+  return dot >= 0 ? filename.slice(dot).toLowerCase() : "";
+}
+
+function formatLimitMB(bytes: number): string {
+  const mb = bytes / (1024 * 1024);
+  return Number.isInteger(mb) ? `${mb} MB` : `${mb.toFixed(1)} MB`;
+}
+
 interface ChatDocumentsProps {
   scope: ChatScope;
   onScopeChange: (scope: ChatScope) => void;
   documents: DocumentItem[];
-  onUploaded: (result: DocumentUploadResponse) => void;
+  onUploaded: (result?: DocumentUploadResponse) => void;
   onSessionExpired: () => void;
   timeZone?: string;
   disabled?: boolean;
@@ -94,6 +129,8 @@ export function ChatDocuments({
   const [uploading, setUploading] = useState(false);
   const [uploadLabel, setUploadLabel] = useState("Processando arquivo…");
   const [extractingFile, setExtractingFile] = useState<string | null>(null);
+  const [removingFile, setRemovingFile] = useState<string | null>(null);
+  const [filesSheetOpen, setFilesSheetOpen] = useState(false);
   const [importProposal, setImportProposal] =
     useState<ScheduleImportProposalResponse | null>(null);
   const [recording, setRecording] = useState(false);
@@ -106,13 +143,30 @@ export function ChatDocuments({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const monitorIntervalRef = useRef<number | null>(null);
+  const maxAudioPeakRef = useRef(0);
+  const audioMonitorReadyRef = useRef(false);
+  const recordStartedAtRef = useRef(0);
   const audioChunksRef = useRef<Blob[]>([]);
   const cancelledRef = useRef(false);
 
-  const stopTracks = () => {
+  const stopAudioMonitor = useCallback(() => {
+    if (monitorIntervalRef.current !== null) {
+      window.clearInterval(monitorIntervalRef.current);
+      monitorIntervalRef.current = null;
+    }
+    if (audioContextRef.current) {
+      void audioContextRef.current.close().catch(() => {});
+      audioContextRef.current = null;
+    }
+  }, []);
+
+  const stopTracks = useCallback(() => {
+    stopAudioMonitor();
     mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
     mediaStreamRef.current = null;
-  };
+  }, [stopAudioMonitor]);
 
   useEffect(() => {
     return () => {
@@ -125,7 +179,7 @@ export function ChatDocuments({
       }
       stopTracks();
     };
-  }, []);
+  }, [stopTracks]);
 
   useEffect(() => {
     if (!recording) return;
@@ -147,17 +201,35 @@ export function ChatDocuments({
   }, [recording]);
 
   async function uploadFile(file: File, label: string) {
+    const ext = getFileExtension(file.name);
+    const maxBytes = MAX_BYTES_BY_EXT[ext];
+    if (!maxBytes) {
+      setNotice({
+        variant: "warning",
+        text: "Formato não suportado. Envie PDF, DOCX, TXT, imagem (PNG/JPG) ou áudio (MP3/OGG/WAV/M4A/WEBM).",
+      });
+      return;
+    }
     if (file.size === 0) {
       setNotice({ variant: "warning", text: "O arquivo selecionado está vazio." });
       return;
     }
-    if (file.size > MAX_UPLOAD_BYTES) {
+    if (file.size > maxBytes) {
       setNotice({
         variant: "warning",
-        text: "O arquivo ultrapassa o limite de 10 MB.",
+        text: `Este arquivo ultrapassa o limite de ${formatLimitMB(maxBytes)} para ${ext.toUpperCase()}. Envie uma versão menor ou apenas as páginas necessárias.`,
       });
       return;
     }
+    const alreadyExists = documents.some((doc) => doc.filename === file.name);
+    if (!alreadyExists && documents.length >= MAX_PRIVATE_DOCUMENTS) {
+      setNotice({
+        variant: "warning",
+        text: `Limite de ${MAX_PRIVATE_DOCUMENTS} arquivos na sessão atingido. Remova um arquivo antigo em Meus Arquivos para enviar outro.`,
+      });
+      return;
+    }
+
     setUploading(true);
     setUploadLabel(label);
     setNotice(null);
@@ -168,16 +240,16 @@ export function ChatDocuments({
       setNotice({
         variant: "success",
         text: result.unchanged
-          ? `"${result.filename}" já estava salvo em Meus Documentos.`
-          : `"${result.filename}" processado e salvo em Meus Documentos (${result.chunks} ${result.chunks === 1 ? "trecho" : "trechos"}).`,
+          ? `"${result.filename}" já estava salvo em Meus Arquivos.`
+          : `"${result.filename}" processado e salvo em Meus Arquivos (${result.chunks} ${result.chunks === 1 ? "trecho" : "trechos"}).`,
       });
     } catch (error: unknown) {
-      if (isApiError(error) && error.kind === "unauthorized") {
+      if (isApiError(error) && (error.kind === "unauthorized" || error.kind === "forbidden")) {
         onSessionExpired();
         return;
       }
       setNotice({
-        variant: "destructive",
+        variant: isApiError(error) && error.kind === "validation" ? "warning" : "destructive",
         text: isApiError(error)
           ? error.message
           : "Não foi possível processar o arquivo. Tente novamente.",
@@ -196,7 +268,7 @@ export function ChatDocuments({
     const label = isAudio
       ? "Transcrevendo áudio…"
       : isImage
-        ? "Extraindo texto da imagem…"
+        ? "Verificando e extraindo texto da imagem…"
         : "Processando documento…";
     void uploadFile(file, label);
   }
@@ -204,6 +276,13 @@ export function ChatDocuments({
   async function startRecording() {
     if (recording || uploading || disabled) return;
     setNotice(null);
+    if (documents.length >= MAX_PRIVATE_DOCUMENTS) {
+      setNotice({
+        variant: "warning",
+        text: `Limite de ${MAX_PRIVATE_DOCUMENTS} arquivos na sessão atingido. Remova um arquivo antigo em Meus Arquivos antes de gravar.`,
+      });
+      return;
+    }
     if (
       typeof navigator === "undefined" ||
       !navigator.mediaDevices?.getUserMedia ||
@@ -211,7 +290,7 @@ export function ChatDocuments({
     ) {
       setNotice({
         variant: "warning",
-        text: "A gravação direta requer localhost ou conexão segura (HTTPS). Você ainda pode usar “Enviar arquivo” para mandar um áudio, PDF ou imagem.",
+        text: "A gravação direta requer conexão segura (HTTPS). Você ainda pode usar “Enviar” para mandar um áudio, PDF ou imagem.",
       });
       return;
     }
@@ -227,6 +306,37 @@ export function ChatDocuments({
       mediaRecorderRef.current = recorder;
       audioChunksRef.current = [];
       cancelledRef.current = false;
+      maxAudioPeakRef.current = 0;
+      audioMonitorReadyRef.current = false;
+      recordStartedAtRef.current = Date.now();
+
+      // Monitor discreto de amplitude para detectar microfone mudo antes do upload.
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          const source = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 1024;
+          source.connect(analyser);
+          const data = new Float32Array(analyser.fftSize);
+          audioContextRef.current = ctx;
+          audioMonitorReadyRef.current = true;
+          monitorIntervalRef.current = window.setInterval(() => {
+            analyser.getFloatTimeDomainData(data);
+            for (let i = 0; i < data.length; i += 1) {
+              const amp = Math.abs(data[i] ?? 0);
+              if (amp > maxAudioPeakRef.current) {
+                maxAudioPeakRef.current = amp;
+              }
+            }
+          }, 120);
+        }
+      } catch {
+        audioMonitorReadyRef.current = false;
+      }
 
       recorder.ondataavailable = (ev: BlobEvent) => {
         if (ev.data.size > 0) {
@@ -235,10 +345,29 @@ export function ChatDocuments({
       };
 
       recorder.onstop = () => {
+        const elapsedSeconds = (Date.now() - recordStartedAtRef.current) / 1000;
+        const observedPeak = maxAudioPeakRef.current;
+        const monitorReady = audioMonitorReadyRef.current;
         setRecording(false);
         stopTracks();
         if (cancelledRef.current) {
           audioChunksRef.current = [];
+          return;
+        }
+        if (elapsedSeconds < MIN_RECORDING_SECONDS) {
+          audioChunksRef.current = [];
+          setNotice({
+            variant: "warning",
+            text: "A gravação foi curta demais (menos de 1 segundo). Fale perto do microfone e tente novamente.",
+          });
+          return;
+        }
+        if (monitorReady && observedPeak < 0.012) {
+          audioChunksRef.current = [];
+          setNotice({
+            variant: "warning",
+            text: "Não identificamos fala clara neste áudio. Verifique o microfone e grave novamente em local silencioso.",
+          });
           return;
         }
         const blobType = recorder.mimeType || format.mime || "audio/webm";
@@ -269,7 +398,7 @@ export function ChatDocuments({
       stopTracks();
       setNotice({
         variant: "warning",
-        text: "Permissão de microfone negada ou indisponível. Libere o microfone no navegador ou use “Enviar arquivo”.",
+        text: "Permissão de microfone negada ou indisponível. Libere o microfone no navegador ou use “Enviar”.",
       });
     }
   }
@@ -304,9 +433,10 @@ export function ChatDocuments({
     setImportProposal(null);
     try {
       const proposal = await api.documents.extractSchedule(filename);
+      setFilesSheetOpen(false);
       setImportProposal(proposal);
     } catch (error: unknown) {
-      if (isApiError(error) && error.kind === "unauthorized") {
+      if (isApiError(error) && (error.kind === "unauthorized" || error.kind === "forbidden")) {
         onSessionExpired();
         return;
       }
@@ -321,10 +451,46 @@ export function ChatDocuments({
     }
   }
 
-  const busy = uploading || recording || extractingFile !== null || disabled;
+  async function handleRemoveDocument(filename: string) {
+    if (busy || removingFile) return;
+    setRemovingFile(filename);
+    setNotice(null);
+    try {
+      const res = await api.documents.remove(filename);
+      if (importProposal?.filename === filename) {
+        setImportProposal(null);
+      }
+      onUploaded();
+      setNotice({
+        variant: "success",
+        text: res.message,
+      });
+    } catch (error: unknown) {
+      if (isApiError(error) && (error.kind === "unauthorized" || error.kind === "forbidden")) {
+        onSessionExpired();
+        return;
+      }
+      setNotice({
+        variant: "destructive",
+        text: isApiError(error)
+          ? error.message
+          : "Não foi possível remover o arquivo agora. Tente novamente.",
+      });
+    } finally {
+      setRemovingFile(null);
+    }
+  }
+
+  const busy =
+    uploading ||
+    recording ||
+    extractingFile !== null ||
+    removingFile !== null ||
+    disabled;
 
   return (
-    <div className="space-y-2.5">
+    <div className="shrink-0 space-y-2">
+      {/* Barra compacta superior: não cresce com o número de arquivos (zero corte no mobile). */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div
           role="group"
@@ -336,7 +502,7 @@ export function ChatDocuments({
             onClick={() => onScopeChange("demo")}
             aria-pressed={scope === "demo"}
             className={cn(
-              "min-h-10 rounded-md px-3 text-xs font-medium transition-colors",
+              "min-h-11 rounded-md px-3 text-xs font-medium transition-colors",
               scope === "demo"
                 ? "bg-card text-foreground shadow-xs"
                 : "text-muted-foreground hover:text-foreground",
@@ -349,13 +515,13 @@ export function ChatDocuments({
             onClick={() => onScopeChange("private")}
             aria-pressed={scope === "private"}
             className={cn(
-              "min-h-10 rounded-md px-3 text-xs font-medium transition-colors",
+              "min-h-11 rounded-md px-3 text-xs font-medium transition-colors",
               scope === "private"
                 ? "bg-card text-foreground shadow-xs"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
-            Meus Documentos ({documents.length})
+            Meus Arquivos ({documents.length})
           </button>
         </div>
 
@@ -373,22 +539,40 @@ export function ChatDocuments({
             size="sm"
             variant="outline"
             disabled={busy}
+            className="min-h-11 px-3"
             onClick={() => fileInputRef.current?.click()}
-            title="Enviar PDF, imagem (grade/print), texto, DOCX ou áudio"
+            title="Enviar PDF, print de grade, DOCX, TXT ou áudio (até 4 MB)"
           >
-            <Paperclip aria-hidden className="size-3.5" />
-            Enviar arquivo
+            <Paperclip aria-hidden className="size-4" />
+            <span className="hidden sm:inline">Enviar arquivo</span>
+            <span className="sm:hidden">Enviar</span>
           </Button>
           <Button
             type="button"
             size="sm"
             variant="outline"
             disabled={busy}
+            className="min-h-11 px-3"
             onClick={() => void startRecording()}
-            title="Gravar nota de voz diretamente pelo microfone"
+            title="Gravar nota de voz diretamente pelo microfone (até 2 min)"
           >
-            <Mic aria-hidden className="size-3.5" />
-            Gravar áudio
+            <Mic aria-hidden className="size-4" />
+            <span className="hidden sm:inline">Gravar áudio</span>
+            <span className="sm:hidden">Áudio</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={documents.length > 0 ? "secondary" : "ghost"}
+            disabled={recording}
+            className="min-h-11 px-3"
+            onClick={() => setFilesSheetOpen(true)}
+            aria-label={`Gerenciar Meus Arquivos (${documents.length} de ${MAX_PRIVATE_DOCUMENTS})`}
+          >
+            <FolderOpen aria-hidden className="size-4" />
+            <span>
+              Arquivos ({documents.length}/{MAX_PRIVATE_DOCUMENTS})
+            </span>
           </Button>
         </div>
       </div>
@@ -400,7 +584,7 @@ export function ChatDocuments({
         >
           <div className="flex items-center gap-2 font-medium">
             <span className="size-2.5 animate-pulse rounded-full bg-destructive" />
-            <span>Gravando nota de voz…</span>
+            <span>Gravando nota de voz (máx. 2 min)…</span>
             <time className="font-mono">{formatTimer(recordSeconds)}</time>
           </div>
           <div className="flex items-center gap-1.5">
@@ -408,19 +592,21 @@ export function ChatDocuments({
               type="button"
               size="sm"
               variant="destructive"
+              className="min-h-11"
               onClick={stopAndSaveRecording}
             >
-              <Square aria-hidden className="size-3" />
+              <Square aria-hidden className="size-3.5" />
               Parar e salvar
             </Button>
             <Button
               type="button"
               size="sm"
               variant="ghost"
+              className="min-h-11"
               onClick={cancelRecording}
               aria-label="Cancelar gravação"
             >
-              <X aria-hidden className="size-3.5" />
+              <X aria-hidden className="size-4" />
               Cancelar
             </Button>
           </div>
@@ -439,83 +625,162 @@ export function ChatDocuments({
 
       {notice && (
         <Alert variant={notice.variant}>
-          <AlertDescription className="text-xs">{notice.text}</AlertDescription>
+          <AlertDescription className="flex items-start justify-between gap-2 text-xs">
+            <span>{notice.text}</span>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              aria-label="Fechar aviso"
+              className="shrink-0 rounded p-1 hover:bg-muted"
+            >
+              <X aria-hidden className="size-3.5" />
+            </button>
+          </AlertDescription>
         </Alert>
       )}
 
       {scope === "private" && (
-        <div className="space-y-1.5 rounded-lg border bg-muted/30 px-2.5 py-1.5 text-xs sm:space-y-2 sm:px-3 sm:py-2">
-          <div className="flex items-center gap-1.5 text-muted-foreground">
-            <RefreshCw aria-hidden className="size-3 shrink-0 text-primary" />
-            <span>
-              Agenda sincronizada automaticamente nas buscas deste modo.
-            </span>
-          </div>
-          {documents.length > 0 ? (
-            <div className="space-y-1.5">
-              <span className="block font-medium text-muted-foreground">
-                Seus arquivos na sessão:
-              </span>
-              <div className="flex flex-wrap items-center gap-2">
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <RefreshCw aria-hidden className="size-3 shrink-0 text-primary" />
+          <span>
+            {documents.length > 0
+              ? `Agenda sincronizada + ${documents.length} ${documents.length === 1 ? "arquivo pronto" : "arquivos prontos"} para consulta e extração.`
+              : "Agenda sincronizada. Envie um PDF, print de grade ou nota de voz em Enviar/Áudio (até 4 MB)."}
+          </span>
+        </p>
+      )}
+
+      {/* Modal dedicado para gerenciar Meus Arquivos (Extrair / Remover) sem bloquear o chat */}
+      <Dialog open={filesSheetOpen} onOpenChange={setFilesSheetOpen}>
+        <DialogContent className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-xl">
+          <DialogHeader className="shrink-0 border-b pb-3">
+            <DialogTitle>
+              Meus Arquivos ({documents.length} de {MAX_PRIVATE_DOCUMENTS})
+            </DialogTitle>
+            <DialogDescription>
+              PDF, DOCX, TXT, imagem com texto legível ou áudio falado · até 4 MB (TXT 1 MB, DOCX
+              3 MB) · PDF máx. 25 páginas · áudio máx. 2 min.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pt-1 pr-1">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11 flex-1"
+                disabled={busy}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Paperclip aria-hidden className="size-4" />
+                Enviar arquivo
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11 flex-1"
+                disabled={busy}
+                onClick={() => {
+                  setFilesSheetOpen(false);
+                  void startRecording();
+                }}
+              >
+                <Mic aria-hidden className="size-4" />
+                Gravar áudio
+              </Button>
+            </div>
+
+            {documents.length === 0 ? (
+              <div className="rounded-lg border border-dashed p-5 text-center text-sm text-muted-foreground">
+                Nenhum arquivo enviado nesta sessão. Envie um edital, grade horária, print de aviso
+                ou áudio para consultar no chat ou extrair compromissos para a agenda.
+              </div>
+            ) : (
+              <ul className="space-y-2" aria-label="Lista de arquivos enviados">
                 {documents.map((doc) => {
                   const Icon = docIcon(doc.filename);
                   const isExtracting = extractingFile === doc.filename;
+                  const isRemoving = removingFile === doc.filename;
                   return (
-                    <div
+                    <li
                       key={doc.filename}
-                      className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-md border bg-card px-2 py-1"
+                      className="flex flex-col gap-2 rounded-lg border bg-card p-3 sm:flex-row sm:items-center sm:justify-between"
                     >
-                      <Badge
-                        variant="secondary"
-                        className="max-w-full gap-1 truncate"
-                      >
-                        <Icon aria-hidden className="size-3 shrink-0" />
-                        <span className="truncate">{doc.filename}</span>
-                      </Badge>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        disabled={busy}
-                        onClick={() => void handleExtractSchedule(doc.filename)}
-                        className="h-7 gap-1 px-2 text-xs"
-                        title={`Extrair horários ou ajustes de ${doc.filename} para a Agenda (com confirmação)`}
-                      >
-                        {isExtracting ? (
-                          <Loader2 aria-hidden className="size-3 animate-spin" />
-                        ) : (
-                          <CalendarPlus aria-hidden className="size-3" />
-                        )}
-                        {isExtracting ? "Extraindo…" : "Extrair para agenda"}
-                      </Button>
-                    </div>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Badge variant="secondary" className="max-w-full gap-1.5 truncate py-1">
+                          <Icon aria-hidden className="size-3.5 shrink-0" />
+                          <span className="truncate">{doc.filename}</span>
+                        </Badge>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => void handleExtractSchedule(doc.filename)}
+                          className="min-h-11 flex-1 gap-1.5 sm:flex-none"
+                        >
+                          {isExtracting ? (
+                            <Loader2 aria-hidden className="size-4 animate-spin" />
+                          ) : (
+                            <CalendarPlus aria-hidden className="size-4" />
+                          )}
+                          {isExtracting ? "Extraindo…" : "Extrair para agenda"}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() => void handleRemoveDocument(doc.filename)}
+                          aria-label={`Remover ${doc.filename}`}
+                          className="min-h-11 text-destructive-subtle-foreground hover:bg-destructive-subtle"
+                        >
+                          {isRemoving ? (
+                            <Loader2 aria-hidden className="size-4 animate-spin" />
+                          ) : (
+                            <Trash2 aria-hidden className="size-4" />
+                          )}
+                          Remover
+                        </Button>
+                      </div>
+                    </li>
                   );
                 })}
-              </div>
-            </div>
-          ) : (
-            <p className="hidden text-muted-foreground sm:block">
-              Nenhum documento enviado ainda. Use <strong>Enviar arquivo</strong>{" "}
-              (PDF, print de grade, TXT, DOCX ou áudio) ou{" "}
-              <strong>Gravar áudio</strong> para conversar sobre seus próprios
-              materiais e extrair horários para a agenda.
-            </p>
-          )}
-        </div>
-      )}
+              </ul>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
 
-      {scope === "private" && importProposal && (
-        <ChatImportProposal
-          key={
-            importProposal.proposal_id ??
-            `${importProposal.filename}-${importProposal.status}`
-          }
-          proposal={importProposal}
-          timeZone={timeZone}
-          onSessionExpired={onSessionExpired}
-          onDismiss={() => setImportProposal(null)}
-        />
-      )}
+      {/* Modal rolável para revisão de proposta extraída de arquivo (nunca corta no mobile) */}
+      <Dialog
+        open={importProposal !== null}
+        onOpenChange={(open) => {
+          if (!open) setImportProposal(null);
+        }}
+      >
+        <DialogContent className="flex max-h-[90dvh] flex-col overflow-hidden sm:max-w-xl">
+          <DialogHeader className="shrink-0">
+            <DialogTitle>Revisar sugestão para sua agenda</DialogTitle>
+          </DialogHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+            {importProposal ? (
+              <ChatImportProposal
+                key={
+                  importProposal.proposal_id ??
+                  `${importProposal.filename}-${importProposal.status}`
+                }
+                proposal={importProposal}
+                timeZone={timeZone}
+                onSessionExpired={onSessionExpired}
+                onDismiss={() => setImportProposal(null)}
+              />
+            ) : null}
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
