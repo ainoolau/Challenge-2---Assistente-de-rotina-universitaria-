@@ -25,7 +25,8 @@ from zoneinfo import ZoneInfo
 
 from src.core.schemas import StudyGoal
 
-from .schemas import ScheduleItemResponse, SessionPreferences
+from .recurrence import WEEKDAY_PT_SHORT
+from .schemas import ScheduleItemResponse, ScheduleRuleResponse, SessionPreferences
 
 SCHEDULE_MIRROR_SOURCE = "minha_agenda_vezo.txt"
 PRIVATE_COLLECTION = "vezo_user_private"
@@ -76,6 +77,7 @@ def build_schedule_mirror_markdown(
     goals: Sequence[StudyGoal],
     preferences: SessionPreferences,
     now: datetime,
+    rules: Sequence[ScheduleRuleResponse] = (),
 ) -> str:
     """Serializa a rotina atual da sessão em Markdown compacto para o chunker estrutural.
 
@@ -138,6 +140,39 @@ def build_schedule_mirror_markdown(
             for it in subset
         )
 
+    if rules:
+        sections.append("")
+        sections.append("## Rotina Semanal Recorrente")
+        sorted_rules = sorted(rules, key=lambda r: (r.label.casefold(), r.rule_id))
+        for rule in sorted_rules:
+            kind_label = _KIND_PT.get(rule.kind, rule.kind)
+            fix_label = "Fixo" if rule.fixed else "Flexível"
+            start_br = rule.start_date.strftime("%d/%m/%Y")
+            if rule.until_date is not None:
+                period_note = (
+                    f", vigência {start_br} até {rule.until_date.strftime('%d/%m/%Y')}"
+                )
+            else:
+                period_note = f", a partir de {start_br}"
+            entry_parts: list[str] = []
+            for entry in rule.day_entries:
+                day_pt = WEEKDAY_PT_SHORT.get(entry.weekday, entry.weekday)
+                mod_label = _MODALITY_PT.get(entry.modality, entry.modality)
+                entry_buf_parts: list[str] = []
+                if entry.buffer_before_minutes > 0:
+                    entry_buf_parts.append(f"ida {entry.buffer_before_minutes} min")
+                if entry.buffer_after_minutes > 0:
+                    entry_buf_parts.append(f"volta {entry.buffer_after_minutes} min")
+                extra = f", {' / '.join(entry_buf_parts)}" if entry_buf_parts else ""
+                entry_parts.append(
+                    f"{day_pt} {entry.start_time.strftime('%H:%M')}–"
+                    f"{entry.end_time.strftime('%H:%M')} ({mod_label}{extra})"
+                )
+            sections.append(
+                f"- {rule.label} ({kind_label}, {fix_label}{period_note}): "
+                f"{'; '.join(entry_parts)}."
+            )
+
     if upcoming:
         sections.append("")
         sections.append(
@@ -164,7 +199,7 @@ def build_schedule_mirror_markdown(
                 f"- {label} ({kind_label}, {mod_label}, {fix_label}{buf_note}): "
                 f"{_format_slots(group_items)}."
             )
-    elif not history:
+    elif not history and not rules:
         sections.append("")
         sections.append("## Compromissos da Agenda")
         sections.append("- Nenhum compromisso cadastrado na agenda até o momento.")
@@ -288,15 +323,20 @@ class ScheduleMirrorSyncer:
         goals: Sequence[StudyGoal],
         preferences: SessionPreferences,
         now: datetime,
+        rules: Sequence[ScheduleRuleResponse] = (),
     ) -> bool:
         """Sincroniza se houver mudança real. Retorna True se gravou/limpou no Qdrant."""
-        has_content = bool(items or goals)
+        has_content = bool(items or goals or rules)
         if not has_content:
             fingerprint = "EMPTY"
             markdown = ""
         else:
             markdown = build_schedule_mirror_markdown(
-                items=items, goals=goals, preferences=preferences, now=now
+                items=items,
+                goals=goals,
+                preferences=preferences,
+                now=now,
+                rules=rules,
             )
             fingerprint = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
 

@@ -10,9 +10,9 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, time
+from datetime import UTC, date, datetime, time
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 from src.core.schemas import ProposedBlock, ScheduleModality, ScheduleSlot, StudyGoal
@@ -20,9 +20,12 @@ from src.core.schemas import ProposedBlock, ScheduleModality, ScheduleSlot, Stud
 from .schemas import (
     ChatHistoryMessage,
     CitationItem,
+    RecurrenceDayEntry,
     ScheduleImportOperationResponse,
     ScheduleItemCreate,
     ScheduleItemResponse,
+    ScheduleRuleCreate,
+    ScheduleRuleResponse,
     SessionCreateRequest,
     SessionPreferences,
 )
@@ -56,6 +59,18 @@ class ProposalRecord:
     payload: dict[str, Any]
     created_at: str
     resolved_at: str | None
+
+
+@dataclass(frozen=True)
+class RuleExceptionRecord:
+    exception_id: str
+    rule_id: str
+    session_id: str
+    occurrence_date: str
+    entry_index: int
+    action: Literal["skip", "override"]
+    override: dict[str, Any] | None
+    created_at: str
 
 
 class VersionConflictError(RuntimeError):
@@ -175,6 +190,38 @@ class VezoStore:
 
                 CREATE INDEX IF NOT EXISTS idx_chat_messages_session
                     ON chat_messages(session_id, created_at);
+
+                CREATE TABLE IF NOT EXISTS schedule_rules (
+                    rule_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                    label TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    fixed INTEGER NOT NULL DEFAULT 1,
+                    allow_overlap INTEGER NOT NULL DEFAULT 0,
+                    start_date TEXT NOT NULL,
+                    until_date TEXT,
+                    day_entries_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_schedule_rules_session
+                    ON schedule_rules(session_id);
+
+                CREATE TABLE IF NOT EXISTS schedule_rule_exceptions (
+                    exception_id TEXT PRIMARY KEY,
+                    rule_id TEXT NOT NULL REFERENCES schedule_rules(rule_id) ON DELETE CASCADE,
+                    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                    occurrence_date TEXT NOT NULL,
+                    entry_index INTEGER NOT NULL DEFAULT 0,
+                    action TEXT NOT NULL,
+                    override_json TEXT,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(rule_id, occurrence_date, entry_index)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_schedule_rule_exceptions_session_rule
+                    ON schedule_rule_exceptions(session_id, rule_id);
                 """
         )
         # Migração idempotente para bancos SQLite existentes (TASK-F1-08).
@@ -251,6 +298,41 @@ class VezoStore:
             payload=json.loads(row["payload_json"]),
             created_at=row["created_at"],
             resolved_at=row["resolved_at"],
+        )
+
+    @staticmethod
+    def _row_to_rule(row: sqlite3.Row) -> ScheduleRuleResponse:
+        raw_entries = json.loads(row["day_entries_json"])
+        entries = [RecurrenceDayEntry.model_validate(e) for e in raw_entries]
+        return ScheduleRuleResponse(
+            rule_id=row["rule_id"],
+            label=row["label"],
+            kind=row["kind"],
+            fixed=bool(row["fixed"]),
+            allow_overlap=bool(row["allow_overlap"]),
+            start_date=date.fromisoformat(row["start_date"]),
+            until_date=(
+                date.fromisoformat(row["until_date"]) if row["until_date"] else None
+            ),
+            day_entries=entries,
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    @staticmethod
+    def _row_to_rule_exception(row: sqlite3.Row) -> RuleExceptionRecord:
+        raw_override = row["override_json"]
+        override = json.loads(raw_override) if raw_override else None
+        action = cast(Literal["skip", "override"], row["action"])
+        return RuleExceptionRecord(
+            exception_id=row["exception_id"],
+            rule_id=row["rule_id"],
+            session_id=row["session_id"],
+            occurrence_date=row["occurrence_date"],
+            entry_index=int(row["entry_index"]),
+            action=action,
+            override=override,
+            created_at=row["created_at"],
         )
 
     # --- SESSÕES & PREFERÊNCIAS ---
@@ -485,6 +567,220 @@ class VezoStore:
                 (now, session_id),
             )
         return True
+
+    # --- REGRAS RECORRENTES & EXCEÇÕES (FASE 2) ---
+
+    def list_schedule_rules(self, session_id: str) -> list[ScheduleRuleResponse]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM schedule_rules
+                WHERE session_id = ?
+                ORDER BY created_at ASC, rule_id ASC
+                """,
+                (session_id,),
+            ).fetchall()
+        return [self._row_to_rule(r) for r in rows]
+
+    def get_schedule_rule(
+        self, session_id: str, rule_id: str
+    ) -> ScheduleRuleResponse | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM schedule_rules WHERE session_id = ? AND rule_id = ?",
+                (session_id, rule_id),
+            ).fetchone()
+        return self._row_to_rule(row) if row else None
+
+    def create_schedule_rule(
+        self,
+        session_id: str,
+        payload: ScheduleRuleCreate,
+        *,
+        effective_start_date: date | None = None,
+    ) -> ScheduleRuleResponse:
+        rule_id = f"rul-{uuid4().hex[:12]}"
+        now = _now_iso()
+        start_dt = (
+            payload.start_date or effective_start_date or datetime.now(UTC).date()
+        )
+        entries_json = json.dumps(
+            [e.model_dump(mode="json") for e in payload.day_entries],
+            ensure_ascii=False,
+        )
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO schedule_rules (
+                    rule_id, session_id, label, kind, fixed, allow_overlap,
+                    start_date, until_date, day_entries_json,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rule_id,
+                    session_id,
+                    payload.label,
+                    payload.kind,
+                    int(payload.fixed),
+                    int(payload.allow_overlap),
+                    start_dt.isoformat(),
+                    payload.until_date.isoformat() if payload.until_date else None,
+                    entries_json,
+                    now,
+                    now,
+                ),
+            )
+            conn.execute(
+                "UPDATE sessions SET schedule_version = schedule_version + 1, updated_at = ? WHERE session_id = ?",
+                (now, session_id),
+            )
+            row = conn.execute(
+                "SELECT * FROM schedule_rules WHERE rule_id = ?", (rule_id,)
+            ).fetchone()
+        assert row is not None
+        return self._row_to_rule(row)
+
+    def update_schedule_rule(
+        self,
+        session_id: str,
+        rule_id: str,
+        updated: ScheduleRuleCreate,
+        *,
+        effective_start_date: date | None = None,
+    ) -> ScheduleRuleResponse | None:
+        now = _now_iso()
+        start_dt = (
+            updated.start_date or effective_start_date or datetime.now(UTC).date()
+        )
+        entries_json = json.dumps(
+            [e.model_dump(mode="json") for e in updated.day_entries],
+            ensure_ascii=False,
+        )
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE schedule_rules
+                SET label = ?, kind = ?, fixed = ?, allow_overlap = ?,
+                    start_date = ?, until_date = ?, day_entries_json = ?,
+                    updated_at = ?
+                WHERE session_id = ? AND rule_id = ?
+                """,
+                (
+                    updated.label,
+                    updated.kind,
+                    int(updated.fixed),
+                    int(updated.allow_overlap),
+                    start_dt.isoformat(),
+                    updated.until_date.isoformat() if updated.until_date else None,
+                    entries_json,
+                    now,
+                    session_id,
+                    rule_id,
+                ),
+            )
+            if cur.rowcount == 0:
+                return None
+            conn.execute(
+                "UPDATE sessions SET schedule_version = schedule_version + 1, updated_at = ? WHERE session_id = ?",
+                (now, session_id),
+            )
+            row = conn.execute(
+                "SELECT * FROM schedule_rules WHERE rule_id = ?", (rule_id,)
+            ).fetchone()
+        return self._row_to_rule(row) if row else None
+
+    def delete_schedule_rule(self, session_id: str, rule_id: str) -> bool:
+        now = _now_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM schedule_rules WHERE session_id = ? AND rule_id = ?",
+                (session_id, rule_id),
+            )
+            if cur.rowcount == 0:
+                return False
+            conn.execute(
+                "UPDATE sessions SET schedule_version = schedule_version + 1, updated_at = ? WHERE session_id = ?",
+                (now, session_id),
+            )
+        return True
+
+    def list_rule_exceptions(
+        self, session_id: str, rule_id: str | None = None
+    ) -> list[RuleExceptionRecord]:
+        with self._connect() as conn:
+            if rule_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM schedule_rule_exceptions
+                    WHERE session_id = ? AND rule_id = ?
+                    ORDER BY occurrence_date ASC, entry_index ASC
+                    """,
+                    (session_id, rule_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM schedule_rule_exceptions
+                    WHERE session_id = ?
+                    ORDER BY occurrence_date ASC, entry_index ASC
+                    """,
+                    (session_id,),
+                ).fetchall()
+        return [self._row_to_rule_exception(r) for r in rows]
+
+    def upsert_rule_exception(
+        self,
+        *,
+        session_id: str,
+        rule_id: str,
+        occurrence_date: str,
+        entry_index: int,
+        action: Literal["skip", "override"],
+        override: dict[str, Any] | None = None,
+    ) -> RuleExceptionRecord:
+        exception_id = f"exc-{uuid4().hex[:12]}"
+        now = _now_iso()
+        override_json = (
+            json.dumps(override, ensure_ascii=False) if override is not None else None
+        )
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO schedule_rule_exceptions (
+                    exception_id, rule_id, session_id, occurrence_date,
+                    entry_index, action, override_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(rule_id, occurrence_date, entry_index) DO UPDATE SET
+                    action = excluded.action,
+                    override_json = excluded.override_json,
+                    created_at = excluded.created_at
+                """,
+                (
+                    exception_id,
+                    rule_id,
+                    session_id,
+                    occurrence_date,
+                    entry_index,
+                    action,
+                    override_json,
+                    now,
+                ),
+            )
+            conn.execute(
+                "UPDATE sessions SET schedule_version = schedule_version + 1, updated_at = ? WHERE session_id = ?",
+                (now, session_id),
+            )
+            row = conn.execute(
+                """
+                SELECT * FROM schedule_rule_exceptions
+                WHERE session_id = ? AND rule_id = ?
+                  AND occurrence_date = ? AND entry_index = ?
+                """,
+                (session_id, rule_id, occurrence_date, entry_index),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_rule_exception(row)
 
     # --- METAS DE ESTUDO PERSISTENTES (TASK-F1-07 / TASK-F1-09) ---
 

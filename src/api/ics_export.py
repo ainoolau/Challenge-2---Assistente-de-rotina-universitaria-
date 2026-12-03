@@ -17,16 +17,19 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from src.core.schemas import Interval
 
-from .schemas import ScheduleItemResponse
+from .recurrence import expand_rules_in_horizon
+from .schemas import ScheduleItemResponse, ScheduleRuleResponse
+from .storage import RuleExceptionRecord
 
 PRODID = "-//Vezo//Assistente de Rotina Universitaria//PT-BR"
 UID_DOMAIN = "vezo"
 MAX_LINE_OCTETS = 75
+DEFAULT_RECURRING_EXPORT_DAYS = 90
 
 # RFC 5545 §3.3.11 proíbe caracteres de controle ASCII (exceto TAB/LF/CR tratados no escape).
 _DISALLOWED_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -161,6 +164,21 @@ def filter_items_in_horizon(
     ]
 
 
+def default_recurring_export_horizon(
+    now: datetime,
+    timezone_name: str,
+    *,
+    days: int = DEFAULT_RECURRING_EXPORT_DAYS,
+) -> Interval:
+    """Horizonte padrão de expansão de regras recorrentes no `.ics` (próximos 90 dias)."""
+    zone = ZoneInfo(timezone_name)
+    today = now.astimezone(zone).date()
+    return Interval(
+        start=datetime.combine(today, time(0, 0), zone),
+        end=datetime.combine(today + timedelta(days=days + 1), time(0, 0), zone),
+    )
+
+
 def build_calendar(
     items: Sequence[ScheduleItemResponse],
     *,
@@ -168,11 +186,26 @@ def build_calendar(
     now: datetime,
     sleep_slots: Sequence[Interval] = (),
     calendar_name: str = "Vezo — Minha rotina",
+    rules: Sequence[ScheduleRuleResponse] = (),
+    rule_exceptions: Sequence[RuleExceptionRecord] = (),
+    horizon: Interval | None = None,
 ) -> str:
-    """Monta o conteúdo `.ics` completo (CRLF) a partir dos itens da agenda."""
+    """Monta o conteúdo `.ics` completo (CRLF) a partir dos itens e regras da agenda."""
     stamp = format_utc(now)
     safe_tz = _sanitize_header_token(timezone_name)
     zone = ZoneInfo(safe_tz)
+
+    all_items: list[ScheduleItemResponse] = list(items)
+    if rules:
+        exp_horizon = horizon or default_recurring_export_horizon(now, safe_tz)
+        expanded = expand_rules_in_horizon(rules, rule_exceptions, exp_horizon, safe_tz)
+        seen_ids = {it.item_id for it in all_items}
+        for occ in expanded:
+            if occ.item_id not in seen_ids:
+                all_items.append(occ)
+                seen_ids.add(occ.item_id)
+        all_items.sort(key=lambda it: (it.start.timestamp(), it.item_id))
+
     lines: list[str] = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
@@ -182,7 +215,7 @@ def build_calendar(
         f"X-WR-CALNAME:{escape_text(calendar_name)}",
         f"X-WR-TIMEZONE:{safe_tz}",
     ]
-    for item in items:
+    for item in all_items:
         lines.extend(
             _event_lines(
                 uid=f"{item.item_id}@{UID_DOMAIN}",

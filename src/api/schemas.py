@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, time
+from datetime import date, datetime, time
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -20,6 +20,7 @@ from src.core.schemas import (
 )
 
 ScheduleItemKind = Literal["sleep", "work", "class", "commute", "study", "other"]
+WeekdayCode = Literal["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
 
 
 class HealthResponse(Contract):
@@ -197,12 +198,114 @@ class ScheduleItemResponse(Interval):
     buffer_after_minutes: int = 0
     created_at: str
     updated_at: str
+    rule_id: str | None = None
+    is_recurring: bool = False
+    occurrence_date: str | None = None
+
+
+def _validate_unique_day_entries(
+    entries: list[RecurrenceDayEntry],
+) -> list[RecurrenceDayEntry]:
+    seen: set[tuple[WeekdayCode, time, time]] = set()
+    for entry in entries:
+        key = (entry.weekday, entry.start_time, entry.end_time)
+        if key in seen:
+            raise ValueError(
+                "Não são permitidas entradas idênticas duplicadas no mesmo dia e horário."
+            )
+        seen.add(key)
+    return entries
+
+
+class RecurrenceDayEntry(Contract):
+    weekday: WeekdayCode
+    start_time: time
+    end_time: time
+    modality: ScheduleModality = "presencial"
+    buffer_before_minutes: int = Field(default=0, ge=0, le=180)
+    buffer_after_minutes: int = Field(default=0, ge=0, le=180)
+
+    @model_validator(mode="after")
+    def valid_times(self) -> RecurrenceDayEntry:
+        if self.start_time.tzinfo is not None or self.end_time.tzinfo is not None:
+            raise ValueError("Horários de recorrência devem ser locais (sem fuso).")
+        if self.end_time <= self.start_time:
+            raise ValueError("end_time deve ser posterior a start_time.")
+        return self
+
+
+class ScheduleRuleCreate(Contract):
+    label: str = Field(min_length=1, max_length=200)
+    kind: ScheduleItemKind = "other"
+    fixed: bool = True
+    allow_overlap: bool = False
+    start_date: date | None = None
+    until_date: date | None = None
+    day_entries: list[RecurrenceDayEntry] = Field(min_length=1, max_length=21)
+
+    @field_validator("day_entries")
+    @classmethod
+    def unique_entries(
+        cls, value: list[RecurrenceDayEntry]
+    ) -> list[RecurrenceDayEntry]:
+        return _validate_unique_day_entries(value)
+
+    @model_validator(mode="after")
+    def valid_date_bounds(self) -> ScheduleRuleCreate:
+        if (
+            self.start_date is not None
+            and self.until_date is not None
+            and self.until_date < self.start_date
+        ):
+            raise ValueError("until_date deve ser igual ou posterior a start_date.")
+        return self
+
+
+class ScheduleRuleUpdate(Contract):
+    label: str | None = Field(default=None, min_length=1, max_length=200)
+    kind: ScheduleItemKind | None = None
+    fixed: bool | None = None
+    allow_overlap: bool | None = None
+    start_date: date | None = None
+    until_date: date | None = None
+    day_entries: list[RecurrenceDayEntry] | None = Field(
+        default=None, min_length=1, max_length=21
+    )
+    clear_until_date: bool = False
+
+    @field_validator("day_entries")
+    @classmethod
+    def unique_entries(
+        cls, value: list[RecurrenceDayEntry] | None
+    ) -> list[RecurrenceDayEntry] | None:
+        if value is None:
+            return None
+        return _validate_unique_day_entries(value)
+
+
+class ScheduleRuleResponse(Contract):
+    rule_id: str
+    label: str
+    kind: ScheduleItemKind
+    fixed: bool
+    allow_overlap: bool = False
+    start_date: date
+    until_date: date | None = None
+    day_entries: list[RecurrenceDayEntry]
+    created_at: str
+    updated_at: str
+
+
+class ScheduleRuleListResponse(Contract):
+    rules: list[ScheduleRuleResponse] = Field(default_factory=list)
+    schedule_version: int = Field(ge=1)
 
 
 class ScheduleListResponse(Contract):
     schedule_version: int = Field(ge=1)
     preferences: SessionPreferences
     items: list[ScheduleItemResponse] = Field(default_factory=list)
+    rules: list[ScheduleRuleResponse] = Field(default_factory=list)
     input_conflicts: list[str] = Field(default_factory=list)
     free_windows: list[Interval] = Field(default_factory=list)
 
