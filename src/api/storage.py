@@ -18,6 +18,7 @@ from uuid import uuid4
 
 from src.core.schemas import ProposedBlock, ScheduleModality, ScheduleSlot, StudyGoal
 
+from .blob_sync import AzureBlobSqliteSync
 from .schemas import (
     ChatHistoryMessage,
     CitationItem,
@@ -99,14 +100,47 @@ class ProposalStateError(RuntimeError):
 class VezoStore:
     """Repositório SQLite para o MVP do Vezo (TASK-F4-02 / TASK-F4-05)."""
 
-    def __init__(self, db_path: str | Path = "data/vezo.db") -> None:
+    def __init__(
+        self,
+        db_path: str | Path = "data/vezo.db",
+        *,
+        blob_sync: AzureBlobSqliteSync | None = None,
+    ) -> None:
         self.db_path = Path(db_path)
         self._schema_initialized = False
         self._lock = threading.RLock()
+        self._blob_sync = blob_sync
+        self._remote_restored = blob_sync is None
+
+    def restore_from_remote(self) -> bool:
+        """Restaura `vezo.db` do Azure Blob (idempotente, 1x por inicialização)."""
+        with self._lock:
+            if self._blob_sync is None or self._remote_restored:
+                return False
+            restored = self._blob_sync.restore_if_exists(self.db_path)
+            self._remote_restored = True
+            if restored:
+                self._schema_initialized = False
+            return restored
+
+    def flush_to_remote(self) -> bool:
+        """Força envio do snapshot atual para o Azure Blob (ex.: shutdown gracioso)."""
+        with self._lock:
+            if self._blob_sync is None or not self.db_path.is_file():
+                return False
+            return self._blob_sync.push_file_snapshot(self.db_path)
+
+    def has_remote_persistence(self) -> bool:
+        return self._blob_sync is not None
+
+    def is_remote_persistence_healthy(self) -> bool:
+        return self._blob_sync is not None and self._blob_sync.is_healthy
 
     @contextmanager
     def _connect(self, *, ensure_schema: bool = True) -> Iterator[sqlite3.Connection]:
         with self._lock:
+            if self._blob_sync is not None and not self._remote_restored:
+                self.restore_from_remote()
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
             conn = sqlite3.connect(self.db_path, timeout=15.0)
             conn.row_factory = sqlite3.Row
@@ -118,8 +152,11 @@ class VezoStore:
                 if ensure_schema and not self._schema_initialized:
                     self._init_schema_on_conn(conn)
                     self._schema_initialized = True
+                changes_before = conn.total_changes
                 yield conn
                 conn.commit()
+                if self._blob_sync is not None and conn.total_changes > changes_before:
+                    self._blob_sync.push_connection_snapshot(conn, self.db_path)
             except Exception:
                 conn.rollback()
                 raise

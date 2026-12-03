@@ -54,6 +54,7 @@ from src.core.schemas import (
     StudyGoal,
 )
 
+from .blob_sync import AzureBlobSqliteSync
 from .dependencies import (
     SESSION_COOKIE_NAME,
     AuthenticatedSessionDep,
@@ -519,12 +520,18 @@ def create_app(
     schedule_syncer: ScheduleMirrorSyncer | None = None,
     import_llm_provider: Callable[[], StructuredLLM] | None = None,
     document_reader: Callable[[str, str], str] | None = None,
+    blob_sync: AzureBlobSqliteSync | None = None,
 ) -> FastAPI:
     """Cria instância configurável da aplicação FastAPI do Vezo."""
     resolved_db: str | Path = (
         db_path if db_path is not None else os.getenv("VEZO_DB_PATH", "data/vezo.db")
     )
-    store = VezoStore(resolved_db)
+    resolved_blob_sync = (
+        blob_sync
+        if blob_sync is not None
+        else (AzureBlobSqliteSync.from_env() if db_path is None else None)
+    )
+    store = VezoStore(resolved_db, blob_sync=resolved_blob_sync)
     default_manager = DefaultOrchestratorManager()
     provider = orchestrator_provider or default_manager.get
     clock: Callable[[], datetime] = now_provider or (lambda: datetime.now(UTC))
@@ -533,9 +540,11 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        store.restore_from_remote()
         try:
             yield
         finally:
+            store.flush_to_remote()
             default_manager.close()
 
     app = FastAPI(
@@ -592,11 +601,15 @@ def create_app(
     @app.get("/health", response_model=HealthResponse, tags=["health"])
     def health(store_dep: StoreDep) -> HealthResponse:
         qdrant_configured, qdrant_ok = _probe_qdrant_health()
+        db_persistent = (
+            _is_db_on_persistent_mount(store_dep.db_path)
+            or store_dep.is_remote_persistence_healthy()
+        )
         return HealthResponse(
             status="ok",
             git_sha=_resolved_git_sha(),
             db_ok=store_dep.ping(),
-            db_persistent=_is_db_on_persistent_mount(store_dep.db_path),
+            db_persistent=db_persistent,
             qdrant_configured=qdrant_configured,
             qdrant_ok=qdrant_ok,
             llm_configured=bool(os.getenv("GROQ_API_KEY")),
