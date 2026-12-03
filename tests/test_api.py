@@ -1038,3 +1038,52 @@ def test_shared_groq_pacer_and_friendly_429_message(tmp_path: Path, monkeypatch)
         assert "429" in detail
         assert "limite" in detail
         assert "aguarde" in detail
+
+
+def test_sleep_duration_guardrail_bounds(api_client):
+    client, _ = api_client
+
+    # < 4h bloqueia criação de sessão (422)
+    too_short = client.post(
+        "/sessions",
+        json={
+            "consent_accepted": True,
+            "sleep_start": "02:00:00",
+            "sleep_end": "05:30:00",
+        },
+    )
+    assert too_short.status_code == 422
+
+    # > 14h (ex.: acordar/dormir invertidos: 06:00 -> 22:00 = 16h) bloqueia (422)
+    inverted = client.post(
+        "/sessions",
+        json={
+            "consent_accepted": True,
+            "sleep_start": "06:00:00",
+            "sleep_end": "22:00:00",
+        },
+    )
+    assert inverted.status_code == 422
+
+    # 4h exatas (limite inferior seguro) e 5h (faixa de alerta suave na UI) são aceitas
+    ok_4h = _create_session(client, sleep_start="01:00:00", sleep_end="05:00:00")
+    assert ok_4h["preferences"]["sleep_start"] == "01:00:00"
+
+    ok_5h = client.put(
+        "/preferences",
+        json={"sleep_start": "00:30:00", "sleep_end": "05:30:00"},
+    )
+    assert ok_5h.status_code == 200
+
+    # Atualização para < 4h ou > 14h também bloqueia (422)
+    bad_short = client.put(
+        "/preferences",
+        json={"sleep_start": "03:00:00", "sleep_end": "06:00:00"},
+    )
+    assert bad_short.status_code == 422
+
+    bad_long = client.put(
+        "/preferences",
+        json={"sleep_start": "07:00:00", "sleep_end": "22:00:00"},
+    )
+    assert bad_long.status_code == 422

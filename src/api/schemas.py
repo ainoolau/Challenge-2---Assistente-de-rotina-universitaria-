@@ -33,6 +33,32 @@ class HealthResponse(Contract):
     llm_configured: bool = False
 
 
+MIN_SLEEP_MINUTES = 240
+MAX_SLEEP_MINUTES = 840
+
+
+def _compute_sleep_duration_minutes(sleep_start: time, sleep_end: time) -> int:
+    start_min = sleep_start.hour * 60 + sleep_start.minute
+    end_min = sleep_end.hour * 60 + sleep_end.minute
+    return (end_min - start_min) % (24 * 60)
+
+
+def _validate_sleep_window(sleep_start: time, sleep_end: time) -> None:
+    if sleep_start == sleep_end:
+        raise ValueError("Horários de sono devem ser diferentes")
+    if any(t.tzinfo is not None for t in (sleep_start, sleep_end)):
+        raise ValueError("Horários de sono usam o fuso da sessão")
+    duration = _compute_sleep_duration_minutes(sleep_start, sleep_end)
+    if duration < MIN_SLEEP_MINUTES:
+        raise ValueError(
+            "Configure pelo menos 4 horas de sono protegido para manter sua rotina segura."
+        )
+    if duration > MAX_SLEEP_MINUTES:
+        raise ValueError(
+            "Janela de sono acima de 14h parece invertida — verifique os horários de acordar e dormir."
+        )
+
+
 class SessionPreferences(Contract):
     timezone: str = "America/Sao_Paulo"
     sleep_start: time = time(22)
@@ -54,10 +80,7 @@ class SessionPreferences(Contract):
 
     @model_validator(mode="after")
     def valid_bounds(self) -> SessionPreferences:
-        if self.sleep_start == self.sleep_end:
-            raise ValueError("Horários de sono devem ser diferentes")
-        if any(t.tzinfo is not None for t in (self.sleep_start, self.sleep_end)):
-            raise ValueError("Horários de sono usam o fuso da sessão")
+        _validate_sleep_window(self.sleep_start, self.sleep_end)
         if self.min_block_minutes > self.max_block_minutes:
             raise ValueError("min_block_minutes não pode exceder max_block_minutes")
         return self
@@ -92,10 +115,7 @@ class SessionCreateRequest(Contract):
 
     @model_validator(mode="after")
     def valid_bounds(self) -> SessionCreateRequest:
-        if self.sleep_start == self.sleep_end:
-            raise ValueError("Horários de sono devem ser diferentes")
-        if any(t.tzinfo is not None for t in (self.sleep_start, self.sleep_end)):
-            raise ValueError("Horários de sono usam o fuso da sessão")
+        _validate_sleep_window(self.sleep_start, self.sleep_end)
         if self.min_block_minutes > self.max_block_minutes:
             raise ValueError("min_block_minutes não pode exceder max_block_minutes")
         return self
