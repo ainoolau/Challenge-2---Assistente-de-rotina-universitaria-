@@ -30,10 +30,12 @@ function Alert({
   variant,
   ...props
 }: React.ComponentProps<"div"> & VariantProps<typeof alertVariants>) {
+  const isUrgent = variant === "destructive" || variant === "warning"
   return (
     <div
       data-slot="alert"
-      role="alert"
+      role={isUrgent ? "alert" : "status"}
+      aria-live={isUrgent ? "assertive" : "polite"}
       className={cn(alertVariants({ variant }), className)}
       {...props}
     />

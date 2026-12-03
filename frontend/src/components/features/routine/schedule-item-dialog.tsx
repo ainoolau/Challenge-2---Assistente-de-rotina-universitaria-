@@ -1,8 +1,8 @@
 "use client";
 
-import { AlertTriangle, Lock, Repeat, ShieldAlert, Trash2 } from "lucide-react";
+import { AlertTriangle, Loader2, Lock, Repeat, ShieldAlert, Trash2 } from "lucide-react";
 import Link from "next/link";
-import { useId, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent, type KeyboardEvent } from "react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -299,6 +299,15 @@ function ScheduleItemDialogBody({
     const validationMsg = validateLocally();
     if (validationMsg) {
       setLocalError(validationMsg);
+      if (!label.trim()) {
+        document.getElementById(`${formId}-label`)?.focus();
+      } else if (!dateKey && (isEditing || createMode === "once")) {
+        document.getElementById(`${formId}-date`)?.focus();
+      } else if (!startTime) {
+        document.getElementById(`${formId}-start`)?.focus();
+      } else if (!endTime || endTime <= startTime) {
+        document.getElementById(`${formId}-end`)?.focus();
+      }
       return;
     }
 
@@ -323,15 +332,15 @@ function ScheduleItemDialogBody({
         await api.schedule.update(editingItem.item_id, payload, { forceFixed, scope });
         const msg =
           isRecurringItem && recurringScope === "series"
-            ? `Série "${payload.label}" atualizada.`
+            ? `Série “${payload.label}” atualizada.`
             : isRecurringItem
-              ? `Compromisso "${payload.label}" atualizado só neste dia.`
-              : `Compromisso "${payload.label}" atualizado.`;
+              ? `Compromisso “${payload.label}” atualizado só neste dia.`
+              : `Compromisso “${payload.label}” atualizado.`;
         onSaved(msg);
       } else if (createMode === "weekly") {
         const rulePayload = buildRulePayload();
         await api.schedule.createRule(rulePayload);
-        onSaved(`Compromisso recorrente "${rulePayload.label}" adicionado à agenda.`);
+        onSaved(`Compromisso recorrente “${rulePayload.label}” adicionado à agenda.`);
       } else {
         const payload = {
           label: label.trim(),
@@ -345,7 +354,7 @@ function ScheduleItemDialogBody({
           buffer_after_minutes: modality === "remoto" ? 0 : Number(bufferAfter) || 0,
         };
         await api.schedule.create(payload);
-        onSaved(`Compromisso "${payload.label}" adicionado à agenda.`);
+        onSaved(`Compromisso “${payload.label}” adicionado à agenda.`);
       }
       onClose();
     } catch (err) {
@@ -374,10 +383,10 @@ function ScheduleItemDialogBody({
       await api.schedule.remove(editingItem.item_id, { forceFixed, scope });
       const msg =
         isRecurringItem && recurringScope === "series"
-          ? `Série "${editingItem.label}" removida da agenda.`
+          ? `Série “${editingItem.label}” removida da agenda.`
           : isRecurringItem
-            ? `Ocorrência de "${editingItem.label}" removida.`
-            : `Compromisso "${editingItem.label}" removido da agenda.`;
+            ? `Ocorrência de “${editingItem.label}” removida.`
+            : `Compromisso “${editingItem.label}” removido da agenda.`;
       onSaved(msg);
       onClose();
     } catch (err) {
@@ -413,14 +422,37 @@ function ScheduleItemDialogBody({
       ? formatDayHeader(dateKey).dayMonth
       : "";
 
+  function handleRadioGroupKeyDown<T extends string>(
+    event: KeyboardEvent<HTMLButtonElement>,
+    options: readonly T[],
+    currentValue: T,
+    onSelect: (next: T) => void,
+  ) {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+    event.preventDefault();
+    const index = options.indexOf(currentValue);
+    const delta = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1;
+    const next = options[(index + delta + options.length) % options.length];
+    if (next) {
+      onSelect(next);
+      const group = event.currentTarget.parentElement;
+      const buttons = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+      buttons?.[(index + delta + options.length) % options.length]?.focus();
+    }
+  }
+
   return (
-    <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+    <DialogContent className="max-h-[90dvh] overflow-y-auto overscroll-contain sm:max-w-lg">
       <DialogHeader>
         <DialogTitle>
           {editingItem ? "Editar compromisso" : "Novo compromisso"}
         </DialogTitle>
         <DialogDescription>
-          Seu horário de descanso ({sleepStart}–{sleepEnd}) permanece sempre protegido.
+          Seu horário de descanso (
+          <span className="font-mono tabular-nums">
+            {sleepStart}–{sleepEnd}
+          </span>
+          ) permanece sempre protegido.
         </DialogDescription>
       </DialogHeader>
 
@@ -449,6 +481,12 @@ function ScheduleItemDialogBody({
                     setCreateMode(option.value);
                     setLocalError(null);
                   }}
+                  onKeyDown={(event) =>
+                    handleRadioGroupKeyDown(event, ["once", "weekly"] as const, createMode, (v) => {
+                      setCreateMode(v);
+                      setLocalError(null);
+                    })
+                  }
                   className={cn(
                     "min-h-11 rounded-md px-3 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
                     active
@@ -493,6 +531,18 @@ function ScheduleItemDialogBody({
                       setPendingForce(null);
                       setApiError(null);
                     }}
+                    onKeyDown={(event) =>
+                      handleRadioGroupKeyDown(
+                        event,
+                        ["occurrence", "series"] as const,
+                        recurringScope,
+                        (v) => {
+                          setRecurringScope(v);
+                          setPendingForce(null);
+                          setApiError(null);
+                        },
+                      )
+                    }
                     className={cn(
                       "min-h-11 rounded-md px-3 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
                       active
@@ -517,19 +567,28 @@ function ScheduleItemDialogBody({
           <Label htmlFor={`${formId}-label`}>Título</Label>
           <Input
             id={`${formId}-label`}
+            name="label"
+            autoComplete="off"
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             placeholder={
               !isEditing && createMode === "weekly"
-                ? "Ex.: Aula de Econometria ou Residência"
-                : "Ex.: Aula de Econometria I"
+                ? "Ex.: Aula de Econometria ou Residência…"
+                : "Ex.: Aula de Econometria I…"
             }
             maxLength={200}
             aria-invalid={Boolean(fieldError("label") || (localError && !label.trim()))}
+            aria-describedby={fieldError("label") ? `${formId}-label-error` : undefined}
             required
           />
           {fieldError("label") ? (
-            <p className="text-xs text-destructive-subtle-foreground">{fieldError("label")}</p>
+            <p
+              id={`${formId}-label-error`}
+              role="alert"
+              className="text-xs text-destructive-subtle-foreground"
+            >
+              {fieldError("label")}
+            </p>
           ) : null}
         </div>
 
@@ -538,6 +597,7 @@ function ScheduleItemDialogBody({
             <Label htmlFor={`${formId}-kind`}>Categoria</Label>
             <select
               id={`${formId}-kind`}
+              name="kind"
               value={kind}
               onChange={(e) => {
                 const nextKind = e.target.value as Exclude<ScheduleItemKind, "sleep">;
@@ -560,10 +620,12 @@ function ScheduleItemDialogBody({
             </Label>
             <Input
               id={`${formId}-date`}
+              name="date"
               type="date"
               value={dateKey}
               onChange={(e) => setDateKey(e.target.value)}
               aria-invalid={Boolean(fieldError("start") || fieldError("start_date"))}
+              className="font-mono tabular-nums"
               required
             />
           </div>
@@ -630,6 +692,7 @@ function ScheduleItemDialogBody({
             </Label>
             <select
               id={`${formId}-modality`}
+              name="modality"
               value={modality}
               onChange={(e) => {
                 const next = e.target.value as ScheduleModality;
@@ -664,7 +727,9 @@ function ScheduleItemDialogBody({
               </Label>
               <Input
                 id={`${formId}-buf-before`}
+                name="buffer_before_minutes"
                 type="number"
+                inputMode="numeric"
                 min={0}
                 max={180}
                 value={bufferBefore}
@@ -678,7 +743,9 @@ function ScheduleItemDialogBody({
               </Label>
               <Input
                 id={`${formId}-buf-after`}
+                name="buffer_after_minutes"
                 type="number"
+                inputMode="numeric"
                 min={0}
                 max={180}
                 value={bufferAfter}
@@ -703,7 +770,7 @@ function ScheduleItemDialogBody({
 
         <label
           htmlFor={`${formId}-fixed`}
-          className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm has-[:checked]:border-primary has-[:checked]:bg-accent"
+          className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm has-[:checked]:border-primary has-[:checked]:bg-accent has-[:focus-visible]:border-ring has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50"
         >
           <input
             id={`${formId}-fixed`}
@@ -720,7 +787,7 @@ function ScheduleItemDialogBody({
 
         <label
           htmlFor={`${formId}-overlap`}
-          className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm has-[:checked]:border-primary has-[:checked]:bg-accent"
+          className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm has-[:checked]:border-primary has-[:checked]:bg-accent has-[:focus-visible]:border-ring has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50"
         >
           <input
             id={`${formId}-overlap`}
@@ -746,7 +813,13 @@ function ScheduleItemDialogBody({
         {apiError && conflictKind === "sleep" ? (
           <Alert variant="destructive">
             <ShieldAlert aria-hidden />
-            <AlertTitle>Bloqueado: sono protegido ({sleepStart}–{sleepEnd})</AlertTitle>
+            <AlertTitle>
+              Bloqueado: sono protegido (
+              <span className="font-mono tabular-nums">
+                {sleepStart}–{sleepEnd}
+              </span>
+              )
+            </AlertTitle>
             <AlertDescription className="flex flex-col gap-2">
               <span>{apiError.message}</span>
               <span>
@@ -855,6 +928,9 @@ function ScheduleItemDialogBody({
             disabled={submitting}
             className="w-full sm:w-auto"
           >
+            {submitting ? (
+              <Loader2 aria-hidden className="animate-spin motion-reduce:animate-none" />
+            ) : null}
             {submitting
               ? "Salvando…"
               : editingItem

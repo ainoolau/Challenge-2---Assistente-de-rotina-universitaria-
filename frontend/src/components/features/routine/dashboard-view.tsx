@@ -194,7 +194,7 @@ function RoutinePanel() {
     >
       {state.status !== "authenticated" ? (
         <header className="flex flex-col gap-1">
-          <h1 id="rotina-titulo" className="text-2xl font-semibold lg:text-3xl">
+          <h1 id="rotina-titulo" className="text-2xl font-semibold text-balance lg:text-3xl">
             Sua rotina
           </h1>
           <p className="min-h-5 text-sm text-muted-foreground first-letter:uppercase">
@@ -735,7 +735,7 @@ function AuthenticatedRoutine({
     return (
       <>
         <header className="flex flex-col gap-1">
-          <h1 id="rotina-titulo" className="text-2xl font-semibold lg:text-3xl">
+          <h1 id="rotina-titulo" className="text-2xl font-semibold text-balance lg:text-3xl">
             Sua rotina
           </h1>
           <p className="min-h-5 text-sm text-muted-foreground first-letter:uppercase">
@@ -751,7 +751,7 @@ function AuthenticatedRoutine({
     return (
       <>
         <header className="flex flex-col gap-1">
-          <h1 id="rotina-titulo" className="text-2xl font-semibold lg:text-3xl">
+          <h1 id="rotina-titulo" className="text-2xl font-semibold text-balance lg:text-3xl">
             Sua rotina
           </h1>
           <p className="min-h-5 text-sm text-muted-foreground first-letter:uppercase">
@@ -793,7 +793,7 @@ function AuthenticatedRoutine({
       {/* Linha 1 do topo: título + data + CTA primário + menu ⋮ */}
       <header className="flex min-w-0 flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-0.5">
-          <h1 id="rotina-titulo" className="text-2xl font-semibold lg:text-3xl">
+          <h1 id="rotina-titulo" className="text-2xl font-semibold text-balance lg:text-3xl">
             Sua rotina
           </h1>
           <p className="min-h-5 text-sm text-muted-foreground first-letter:uppercase">
@@ -846,7 +846,10 @@ function AuthenticatedRoutine({
                 >
                   <RefreshCw
                     aria-hidden
-                    className={cn("size-4 shrink-0 text-muted-foreground", loadingSchedule && "animate-spin")}
+                    className={cn(
+                      "size-4 shrink-0 text-muted-foreground",
+                      loadingSchedule && "animate-spin motion-reduce:animate-none",
+                    )}
                   />
                   <span>Atualizar</span>
                 </button>
@@ -862,7 +865,10 @@ function AuthenticatedRoutine({
                   className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-muted focus-visible:bg-muted disabled:pointer-events-none disabled:opacity-50"
                 >
                   {exportingIcs ? (
-                    <Loader2 aria-hidden className="size-4 shrink-0 animate-spin text-muted-foreground" />
+                    <Loader2
+                      aria-hidden
+                      className="size-4 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none"
+                    />
                   ) : (
                     <Download aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                   )}
@@ -944,10 +950,10 @@ function AuthenticatedRoutine({
               sobrepostos ou rebalanceie seus blocos flexíveis.
             </p>
             <details className="group">
-              <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-xs font-medium underline underline-offset-4 select-none [&::-webkit-details-marker]:hidden">
+              <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1 text-xs font-medium underline underline-offset-4 select-none sm:min-h-8 [&::-webkit-details-marker]:hidden">
                 <ChevronDown
                   aria-hidden
-                  className="size-3.5 transition-transform group-open:rotate-180"
+                  className="size-3.5 transition-transform motion-reduce:transition-none group-open:rotate-180"
                 />
                 Ver {conflicts.length} {conflicts.length === 1 ? "detalhe" : "detalhes"}
               </summary>
@@ -1021,7 +1027,10 @@ function AuthenticatedRoutine({
           </TabsList>
 
           <div className="flex min-w-0 items-center justify-between gap-2 sm:justify-end">
-            <span className="min-w-0 truncate text-sm font-medium text-foreground">
+            <span
+              title={periodLabel}
+              className="min-w-0 truncate text-sm font-medium text-foreground tabular-nums"
+            >
               {periodLabel}
             </span>
 
@@ -1136,7 +1145,7 @@ function AuthenticatedRoutine({
                       ) : count > 0 ? (
                         <span
                           className={cn(
-                            "rounded-full px-1 font-mono text-[0.625rem] leading-none font-semibold",
+                            "rounded-full px-1 font-mono text-[0.625rem] leading-none font-semibold tabular-nums",
                             isSelected
                               ? "bg-primary-foreground/20 text-primary-foreground"
                               : "bg-primary/15 text-primary",
@@ -1192,7 +1201,7 @@ function AuthenticatedRoutine({
                       <div className="flex min-w-0 items-center gap-1.5">
                         <CardTitle className="truncate text-sm font-semibold">
                           {header.weekdayShort} ·{" "}
-                          <span className="font-mono">{header.dayMonth}</span>
+                          <span className="font-mono tabular-nums">{header.dayMonth}</span>
                         </CardTitle>
                         {isToday ? (
                           <Badge className="bg-highlight font-semibold text-highlight-foreground">
@@ -1288,6 +1297,7 @@ function AuthenticatedRoutine({
 
           {/* Rodapé único discreto de sono protegido na Visão Semana */}
           <div
+            role="region"
             className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slot-sleep/40 bg-slot-sleep-bg/60 px-3 py-2 text-xs text-slot-sleep-fg"
             aria-label={`Sono protegido todos os dias das ${sleepStart} às ${sleepEnd}`}
           >
@@ -1302,7 +1312,7 @@ function AuthenticatedRoutine({
             </span>
             <Link
               href="/ajustes"
-              className="inline-flex min-h-8 shrink-0 items-center font-medium underline underline-offset-4 hover:opacity-80"
+              className="inline-flex min-h-11 shrink-0 items-center font-medium underline underline-offset-4 hover:opacity-80 sm:min-h-8"
             >
               Ajustar
             </Link>

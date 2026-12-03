@@ -19,7 +19,9 @@ export function VezoLogo({ className }: { className?: string }) {
         </svg>
         <span className="absolute right-1 bottom-1 size-1.5 rounded-full bg-highlight" />
       </span>
-      <span className="text-lg font-semibold tracking-tight text-foreground">Vezo</span>
+      <span translate="no" className="text-lg font-semibold tracking-tight text-foreground">
+        Vezo
+      </span>
     </span>
   );
 }

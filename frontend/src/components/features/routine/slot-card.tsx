@@ -98,7 +98,7 @@ export function ScheduleSlotCard({
       onClick={() => onSelect(item)}
       className={cn(
         slotClass,
-        "group flex min-h-11 w-full min-w-0 flex-col gap-1 px-3 py-2.5 text-left transition-opacity hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+        "group flex min-h-11 w-full min-w-0 cursor-pointer flex-col gap-1 px-3 py-2.5 text-left transition-[filter,opacity] motion-reduce:transition-none hover:brightness-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:hover:brightness-110",
         item.kind === "commute" && "py-2",
         isPast && "opacity-60 saturate-50 hover:opacity-85",
       )}
@@ -126,6 +126,7 @@ export function ScheduleSlotCard({
       </div>
 
       <p
+        title={item.label}
         className={cn(
           "line-clamp-2 w-full break-words text-sm leading-snug",
           isPast ? "font-medium" : "font-semibold",
@@ -135,7 +136,9 @@ export function ScheduleSlotCard({
       </p>
 
       {extraMeta.length > 0 ? (
-        <p className="truncate text-xs opacity-80">{extraMeta.join(" · ")}</p>
+        <p title={extraMeta.join(" · ")} className="truncate text-xs opacity-80">
+          {extraMeta.join(" · ")}
+        </p>
       ) : null}
     </button>
   );
@@ -154,6 +157,7 @@ export function ProposedDisruptionCard({
 
   return (
     <div
+      role="group"
       className="flex min-w-0 flex-col gap-1.5 rounded-lg border-2 border-dashed border-warning bg-warning-subtle/70 px-3 py-2.5 text-warning-subtle-foreground"
       aria-label={`Imprevisto pendente: ${slot.label}`}
     >
@@ -167,7 +171,9 @@ export function ProposedDisruptionCard({
         </span>
         <Badge variant="warning">Imprevisto</Badge>
       </div>
-      <p className="line-clamp-2 break-words text-sm font-semibold leading-snug">{slot.label}</p>
+      <p title={slot.label} className="line-clamp-2 break-words text-sm font-semibold leading-snug">
+        {slot.label}
+      </p>
     </div>
   );
 }
@@ -187,6 +193,7 @@ export function ProposedSlotCard({
 
   return (
     <div
+      role="group"
       className="vezo-slot-study-proposed flex min-w-0 flex-col gap-1.5 px-3 py-2.5"
       aria-label={`Proposta pendente: ${block.title}`}
     >
@@ -200,7 +207,9 @@ export function ProposedSlotCard({
         </span>
         <Badge variant="proposal">{tagLabel}</Badge>
       </div>
-      <p className="line-clamp-2 break-words text-sm font-semibold leading-snug">{block.title}</p>
+      <p title={block.title} className="line-clamp-2 break-words text-sm font-semibold leading-snug">
+        {block.title}
+      </p>
     </div>
   );
 }
@@ -217,6 +226,7 @@ export function ProtectedSleepCard({
 
   return (
     <div
+      role="group"
       className={cn(
         "vezo-slot-sleep flex min-w-0 flex-col gap-1 px-3",
         compact ? "py-2" : "py-2.5",
@@ -240,7 +250,7 @@ export function ProtectedSleepCard({
           </span>
           <Link
             href="/ajustes"
-            className="inline-flex min-h-10 shrink-0 items-center font-medium underline underline-offset-4 hover:opacity-100"
+            className="inline-flex min-h-11 shrink-0 items-center font-medium underline underline-offset-4 hover:opacity-100"
           >
             Ajustar em preferências
           </Link>

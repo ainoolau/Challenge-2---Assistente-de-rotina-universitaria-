@@ -10,7 +10,7 @@ const BASE_MINUTES = Array.from({ length: 12 }, (_, idx) =>
 );
 
 const selectBaseClass =
-  "h-11 min-w-0 flex-1 rounded-lg border border-input bg-card px-2.5 font-mono text-base tabular-nums text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:bg-input/30";
+  "h-11 min-w-0 flex-1 rounded-lg border border-input bg-card px-2.5 font-mono text-base tabular-nums text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20";
 
 function splitHHMM(value: string): { hour: string; minute: string } {
   const match = /^(\d{2}):(\d{2})/.exec(value.trim());

@@ -3,6 +3,7 @@
 import {
   AlertTriangle,
   CalendarClock,
+  Loader2,
   Plus,
   Shuffle,
   Sparkles,
@@ -89,14 +90,17 @@ export function GoalsPanel({
 
     if (!trimmed) {
       setLocalError("Informe o que precisa fazer ou entregar.");
+      document.getElementById(`${formId}-title`)?.focus();
       return;
     }
     if (!Number.isInteger(mins) || mins < 15 || mins > 10080) {
       setLocalError("A duração deve estar entre 15 e 10080 minutos.");
+      document.getElementById(`${formId}-dur`)?.focus();
       return;
     }
     if (!deadlineDate || !deadlineTime) {
       setLocalError("Informe a data e hora do prazo.");
+      document.getElementById(deadlineDate ? `${formId}-time` : `${formId}-date`)?.focus();
       return;
     }
 
@@ -159,10 +163,17 @@ export function GoalsPanel({
               <Label htmlFor={`${formId}-title`}>O que precisa fazer?</Label>
               <Input
                 id={`${formId}-title`}
+                name="goal_title"
+                autoComplete="off"
                 value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Ex.: Preparar reunião, Prova A1 ou Entrega do projeto"
+                onChange={(e) => {
+                  setTitle(e.target.value);
+                  if (localError) setLocalError(null);
+                }}
+                placeholder="Ex.: Preparar reunião, Prova A1 ou Entrega do projeto…"
                 maxLength={200}
+                aria-invalid={Boolean(localError && !title.trim())}
+                aria-describedby={localError ? `${formId}-error` : undefined}
               />
             </div>
 
@@ -171,12 +182,15 @@ export function GoalsPanel({
                 <Label htmlFor={`${formId}-dur`}>Duração (min)</Label>
                 <Input
                   id={`${formId}-dur`}
+                  name="goal_duration"
                   type="number"
+                  inputMode="numeric"
                   min={15}
                   max={10080}
                   step={15}
                   value={duration}
                   onChange={(e) => setDuration(e.target.value)}
+                  className="font-mono tabular-nums"
                 />
               </div>
 
@@ -184,6 +198,7 @@ export function GoalsPanel({
                 <Label htmlFor={`${formId}-prio`}>Prioridade</Label>
                 <select
                   id={`${formId}-prio`}
+                  name="goal_priority"
                   value={priority}
                   onChange={(e) => setPriority(e.target.value)}
                   className="h-11 w-full min-w-0 rounded-lg border border-input bg-card px-3 text-base text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
@@ -202,9 +217,11 @@ export function GoalsPanel({
                 <Label htmlFor={`${formId}-date`}>Prazo (data)</Label>
                 <Input
                   id={`${formId}-date`}
+                  name="goal_deadline_date"
                   type="date"
                   value={deadlineDate}
                   onChange={(e) => setDeadlineDate(e.target.value)}
+                  className="font-mono tabular-nums"
                 />
               </div>
 
@@ -212,9 +229,11 @@ export function GoalsPanel({
                 <Label htmlFor={`${formId}-time`}>Hora limite</Label>
                 <Input
                   id={`${formId}-time`}
+                  name="goal_deadline_time"
                   type="time"
                   value={deadlineTime}
                   onChange={(e) => setDeadlineTime(e.target.value)}
+                  className="font-mono tabular-nums"
                 />
               </div>
             </div>
@@ -227,7 +246,13 @@ export function GoalsPanel({
             </div>
 
             {localError ? (
-              <p className="text-xs font-medium text-destructive-subtle-foreground">{localError}</p>
+              <p
+                id={`${formId}-error`}
+                role="alert"
+                className="text-xs font-medium text-destructive-subtle-foreground"
+              >
+                {localError}
+              </p>
             ) : null}
           </form>
         ) : null}
@@ -297,7 +322,11 @@ export function GoalsPanel({
             onClick={onOptimize}
             className="w-full bg-highlight font-semibold text-highlight-foreground hover:bg-highlight/90 sm:w-auto"
           >
-            <Sparkles aria-hidden />
+            {optimizing ? (
+              <Loader2 aria-hidden className="animate-spin motion-reduce:animate-none" />
+            ) : (
+              <Sparkles aria-hidden />
+            )}
             {optimizing ? "Calculando proposta…" : "Otimizar semana"}
           </Button>
           <Button

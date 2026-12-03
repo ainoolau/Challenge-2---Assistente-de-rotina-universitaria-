@@ -411,7 +411,7 @@ function OnboardingWizard({
       ) : null}
 
       <header className="flex flex-col gap-1">
-        <h1 className="text-2xl font-semibold lg:text-3xl">
+        <h1 className="text-2xl font-semibold text-balance lg:text-3xl">
           {hadSessionAtStart ? "Ajustar rotina" : "Configurar rotina"}
         </h1>
         <p className="text-sm text-muted-foreground">
@@ -465,7 +465,7 @@ function OnboardingWizard({
                   {done ? (
                     <Check aria-hidden className="mt-px hidden size-3.5 shrink-0 sm:block" />
                   ) : null}
-                  <span className="min-w-0 truncate">
+                  <span title={s.short} className="min-w-0 truncate">
                     <span className="sr-only">
                       Etapa {index + 1}
                       {done ? " (concluída)" : ""}:{" "}
@@ -481,14 +481,14 @@ function OnboardingWizard({
 
       <section aria-labelledby="onboarding-step-title" className="flex flex-col gap-5">
         <div className="flex flex-col gap-1">
-          <p className="text-xs font-medium text-muted-foreground">
+          <p className="text-xs font-medium text-muted-foreground tabular-nums">
             Etapa {stepIndex + 1} de {STEPS.length}
           </p>
           <h2
             id="onboarding-step-title"
             ref={headingRef}
             tabIndex={-1}
-            className="text-xl font-semibold outline-none"
+            className="rounded-sm text-xl font-semibold text-balance focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
             {step.title}
           </h2>
@@ -656,7 +656,11 @@ function OnboardingWizard({
         )}
         {isLast ? (
           <Button type="button" size="lg" onClick={() => void handleSubmit()} disabled={submitting}>
-            {submitting ? <Loader2 aria-hidden className="animate-spin" /> : <Check aria-hidden />}
+            {submitting ? (
+              <Loader2 aria-hidden className="animate-spin motion-reduce:animate-none" />
+            ) : (
+              <Check aria-hidden />
+            )}
             {submitting ? (progress ?? "Salvando…") : "Confirmar e salvar"}
           </Button>
         ) : (

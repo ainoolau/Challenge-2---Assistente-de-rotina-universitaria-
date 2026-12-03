@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
 
 import {
   describeFieldErrors,
@@ -127,7 +127,7 @@ export function SettingsView() {
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-4 pt-6 pb-8 lg:py-10">
       <header className="flex flex-col gap-1">
-        <h1 className="text-2xl font-semibold lg:text-3xl">Ajustes</h1>
+        <h1 className="text-2xl font-semibold text-balance lg:text-3xl">Ajustes</h1>
         <p className="text-sm text-muted-foreground">
           Personalize sono, ritmo de estudo, aparência e gerencie sua privacidade.
         </p>
@@ -231,7 +231,6 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
     wellbeing.sleepEnd !== initialDraft.sleepEnd ||
     wellbeing.maxBlockMinutes !== initialDraft.maxBlockMinutes ||
     wellbeing.bufferMinutes !== initialDraft.bufferMinutes;
-  const isWellbeingValid = !hasErrors(validateWellbeing(wellbeing, { overloadConfirmed }));
 
   async function handleSavePreferences() {
     const errors = validateWellbeing(wellbeing, { overloadConfirmed });
@@ -401,7 +400,11 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
               <AlertDescription className="space-y-2">
                 <p>
                   Os itens abaixo já estavam na sua agenda e agora invadem a faixa de sono
-                  protegido ({wellbeing.sleepStart}–{wellbeing.sleepEnd}):
+                  protegido (
+                  <span className="font-mono tabular-nums">
+                    {wellbeing.sleepStart}–{wellbeing.sleepEnd}
+                  </span>
+                  ):
                 </p>
                 <ul className="list-disc pl-5">
                   {sleepCollisions.slice(0, 5).map((label) => (
@@ -437,10 +440,14 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
             <Button
               type="button"
               size="lg"
-              disabled={!isDirty || saving || !isWellbeingValid}
+              disabled={!isDirty || saving}
               onClick={() => void handleSavePreferences()}
             >
-              {saving ? <Loader2 aria-hidden className="animate-spin" /> : <Check aria-hidden />}
+              {saving ? (
+                <Loader2 aria-hidden className="animate-spin motion-reduce:animate-none" />
+              ) : (
+                <Check aria-hidden />
+              )}
               {saving ? "Salvando…" : "Salvar preferências"}
             </Button>
           </div>
@@ -460,7 +467,7 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
               aria-labelledby="appearance-heading"
               className="grid grid-cols-3 gap-1 rounded-lg border bg-background p-1"
             >
-              {THEME_OPTIONS.map((option) => {
+              {THEME_OPTIONS.map((option, idx) => {
                 const active = theme === option.value;
                 return (
                   <button
@@ -469,8 +476,27 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
                     role="radio"
                     aria-checked={active}
                     onClick={() => setTheme(option.value)}
+                    onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => {
+                      if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+                        return;
+                      }
+                      event.preventDefault();
+                      const delta =
+                        event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1;
+                      const nextIndex =
+                        (idx + delta + THEME_OPTIONS.length) % THEME_OPTIONS.length;
+                      const nextOpt = THEME_OPTIONS[nextIndex];
+                      if (nextOpt) {
+                        setTheme(nextOpt.value);
+                        const buttons =
+                          event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+                            '[role="radio"]',
+                          );
+                        buttons?.[nextIndex]?.focus();
+                      }
+                    }}
                     className={cn(
-                      "flex min-h-11 cursor-pointer flex-col items-center justify-center gap-1 rounded-md px-2 py-2 text-xs font-medium transition-colors sm:flex-row sm:gap-2 sm:px-3 sm:text-sm",
+                      "flex min-h-11 cursor-pointer flex-col items-center justify-center gap-1 rounded-md px-2 py-2 text-xs font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:flex-row sm:gap-2 sm:px-3 sm:text-sm",
                       active
                         ? "bg-accent text-accent-foreground shadow-xs"
                         : "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
@@ -549,11 +575,14 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
                           className="size-4 shrink-0 text-muted-foreground"
                         />
                         <div className="min-w-0">
-                          <p className="truncate text-sm font-medium text-foreground">
+                          <p
+                            title={device.device_label}
+                            className="truncate text-sm font-medium text-foreground"
+                          >
                             {device.device_label}
                           </p>
                           {lastUsed ? (
-                            <p className="text-xs text-muted-foreground">
+                            <p className="text-xs text-muted-foreground tabular-nums">
                               Último acesso em {lastUsed}
                             </p>
                           ) : null}
@@ -607,7 +636,10 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
                   onClick={() => void handleRevokeOtherDevices()}
                 >
                   {revokingOthers ? (
-                    <Loader2 aria-hidden className="shrink-0 animate-spin" />
+                    <Loader2
+                      aria-hidden
+                      className="shrink-0 animate-spin motion-reduce:animate-none"
+                    />
                   ) : (
                     <Unlink aria-hidden className="shrink-0" />
                   )}
@@ -640,7 +672,7 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
               <span>Ver resumo do uso de dados</span>
               <ChevronDown
                 aria-hidden
-                className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
+                className="size-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none group-open:rotate-180"
               />
             </summary>
             <div className="pt-2 pb-3">
@@ -679,7 +711,7 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
 
       {/* Modal de confirmação de saída apenas deste dispositivo */}
       <Dialog open={logoutOpen} onOpenChange={(open) => !loggingOut && setLogoutOpen(open)}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto overscroll-contain sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Sair só deste dispositivo?</DialogTitle>
             <DialogDescription>
@@ -722,7 +754,7 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
               onClick={() => void handleLogoutCurrentDevice()}
             >
               {loggingOut ? (
-                <Loader2 aria-hidden className="animate-spin" />
+                <Loader2 aria-hidden className="animate-spin motion-reduce:animate-none" />
               ) : (
                 <LogOut aria-hidden />
               )}
@@ -734,7 +766,7 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
 
       {/* Modal de confirmação de revogação LGPD */}
       <Dialog open={revokeOpen} onOpenChange={(open) => !revoking && setRevokeOpen(open)}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto overscroll-contain sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Revogar consentimento e apagar dados?</DialogTitle>
             <DialogDescription>
@@ -775,7 +807,11 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
               disabled={revoking}
               onClick={() => void handleRevokeConsent()}
             >
-              {revoking ? <Loader2 aria-hidden className="animate-spin" /> : <Trash2 aria-hidden />}
+              {revoking ? (
+                <Loader2 aria-hidden className="animate-spin motion-reduce:animate-none" />
+              ) : (
+                <Trash2 aria-hidden />
+              )}
               {revoking ? "Apagando dados…" : "Apagar meus dados e sair"}
             </Button>
           </DialogFooter>

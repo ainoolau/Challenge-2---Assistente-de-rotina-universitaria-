@@ -235,8 +235,8 @@ export function useChatDocuments({
         setNotice({
           variant: "success",
           text: result.unchanged
-            ? `"${result.filename}" já estava salvo em Meus Arquivos.`
-            : `"${result.filename}" salvo em Meus Arquivos (${result.chunks} ${result.chunks === 1 ? "trecho" : "trechos"}).`,
+            ? `“${result.filename}” já estava salvo em Meus Arquivos.`
+            : `“${result.filename}” salvo em Meus Arquivos (${result.chunks} ${result.chunks === 1 ? "trecho" : "trechos"}).`,
         });
       } catch (error: unknown) {
         if (
@@ -603,7 +603,7 @@ export function ChatDocuments({
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
-            Meus Arquivos ({documents.length})
+            Meus Arquivos (<span className="tabular-nums">{documents.length}</span>)
           </button>
         </div>
 
@@ -626,18 +626,18 @@ export function ChatDocuments({
         open={controller.filesSheetOpen}
         onOpenChange={controller.setFilesSheetOpen}
       >
-        <DialogContent className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-xl">
+        <DialogContent className="flex max-h-[85dvh] flex-col overflow-hidden overscroll-contain sm:max-w-xl">
           <DialogHeader className="shrink-0 border-b pb-3">
-            <DialogTitle>
+            <DialogTitle className="tabular-nums">
               Meus Arquivos ({documents.length} de {MAX_PRIVATE_DOCUMENTS})
             </DialogTitle>
             <DialogDescription>
-              PDF, DOCX, TXT, imagem com texto legível ou áudio falado · até 4 MB (TXT 1 MB, DOCX
-              3 MB) · PDF máx. 25 páginas · áudio máx. 2 min.
+              PDF, DOCX, TXT, imagem com texto legível ou áudio falado · até 4&nbsp;MB (TXT
+              1&nbsp;MB, DOCX 3&nbsp;MB) · PDF máx. 25 páginas · áudio máx. 2&nbsp;min.
             </DialogDescription>
           </DialogHeader>
 
-          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pt-1 pr-1">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pt-1 pr-1">
             <div className="flex flex-wrap gap-2">
               <Button
                 type="button"
@@ -669,7 +669,10 @@ export function ChatDocuments({
                 role="status"
                 className="flex items-center gap-2 rounded-lg border bg-muted/50 px-3 py-2 text-xs text-muted-foreground"
               >
-                <Loader2 aria-hidden className="size-3.5 animate-spin text-primary" />
+                <Loader2
+                  aria-hidden
+                  className="size-3.5 animate-spin text-primary motion-reduce:animate-none"
+                />
                 <span>{controller.uploadLabel}</span>
               </div>
             )}
@@ -682,7 +685,7 @@ export function ChatDocuments({
                     type="button"
                     onClick={controller.dismissNotice}
                     aria-label="Fechar aviso"
-                    className="shrink-0 rounded p-1 hover:bg-muted"
+                    className="inline-flex size-8 shrink-0 items-center justify-center rounded hover:bg-muted pointer-coarse:size-11"
                   >
                     <X aria-hidden className="size-3.5" />
                   </button>
@@ -709,7 +712,9 @@ export function ChatDocuments({
                       <div className="flex min-w-0 items-center gap-2">
                         <Badge variant="secondary" className="max-w-full gap-1.5 truncate py-1">
                           <Icon aria-hidden className="size-3.5 shrink-0" />
-                          <span className="truncate">{doc.filename}</span>
+                          <span title={doc.filename} className="truncate">
+                            {doc.filename}
+                          </span>
                         </Badge>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
@@ -722,7 +727,10 @@ export function ChatDocuments({
                           className="min-h-11 flex-1 gap-1.5 sm:flex-none"
                         >
                           {isExtracting ? (
-                            <Loader2 aria-hidden className="size-4 animate-spin" />
+                            <Loader2
+                              aria-hidden
+                              className="size-4 animate-spin motion-reduce:animate-none"
+                            />
                           ) : (
                             <CalendarPlus aria-hidden className="size-4" />
                           )}
@@ -738,7 +746,10 @@ export function ChatDocuments({
                           className="min-h-11 text-destructive-subtle-foreground hover:bg-destructive-subtle"
                         >
                           {isRemoving ? (
-                            <Loader2 aria-hidden className="size-4 animate-spin" />
+                            <Loader2
+                              aria-hidden
+                              className="size-4 animate-spin motion-reduce:animate-none"
+                            />
                           ) : (
                             <Trash2 aria-hidden className="size-4" />
                           )}
@@ -761,11 +772,14 @@ export function ChatDocuments({
           if (!open) controller.setImportProposal(null);
         }}
       >
-        <DialogContent className="flex max-h-[90dvh] flex-col overflow-hidden sm:max-w-xl">
+        <DialogContent className="flex max-h-[90dvh] flex-col overflow-hidden overscroll-contain sm:max-w-xl">
           <DialogHeader className="shrink-0">
             <DialogTitle>Revisar sugestão para sua agenda</DialogTitle>
+            <DialogDescription className="sr-only">
+              Revise os compromissos detectados antes de confirmar a inclusão na sua agenda.
+            </DialogDescription>
           </DialogHeader>
-          <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1">
             {controller.importProposal ? (
               <ChatImportProposal
                 key={
@@ -807,8 +821,11 @@ export function ChatDocumentsStatus({
           className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive bg-destructive-subtle px-3 py-2 text-xs text-destructive-subtle-foreground"
         >
           <div className="flex items-center gap-2 font-medium">
-            <span className="size-2.5 animate-pulse rounded-full bg-destructive" />
-            <span>Gravando nota de voz (máx. 2 min)…</span>
+            <span
+              aria-hidden="true"
+              className="size-2.5 animate-pulse rounded-full bg-destructive motion-reduce:animate-none"
+            />
+            <span>Gravando nota de voz (máx. 2&nbsp;min)…</span>
             <time className="font-mono tabular-nums">
               {formatTimer(controller.recordSeconds)}
             </time>
@@ -844,7 +861,10 @@ export function ChatDocumentsStatus({
           role="status"
           className="flex items-center gap-2 rounded-lg border bg-muted/50 px-3 py-2 text-xs text-muted-foreground"
         >
-          <Loader2 aria-hidden className="size-3.5 animate-spin text-primary" />
+          <Loader2
+            aria-hidden
+            className="size-3.5 animate-spin text-primary motion-reduce:animate-none"
+          />
           <span>{controller.uploadLabel}</span>
         </div>
       )}
@@ -857,7 +877,7 @@ export function ChatDocumentsStatus({
               type="button"
               onClick={controller.dismissNotice}
               aria-label="Fechar aviso"
-              className="shrink-0 rounded p-1 hover:bg-muted"
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded hover:bg-muted pointer-coarse:size-11"
             >
               <X aria-hidden className="size-3.5" />
             </button>

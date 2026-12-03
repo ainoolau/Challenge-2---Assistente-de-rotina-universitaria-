@@ -360,7 +360,7 @@ function ChatMessage({
                 <span>Lacunas, limitações e conflitos</span>
                 <ChevronDown
                   aria-hidden
-                  className="size-4 shrink-0 transition-transform group-open:rotate-180"
+                  className="size-4 shrink-0 transition-transform motion-reduce:transition-none group-open:rotate-180"
                 />
               </summary>
               <ul className="mt-1 mb-2 list-disc space-y-1 pl-5">
@@ -814,14 +814,17 @@ function AuthenticatedChat({
               variant="ghost"
               disabled={docsController.busy}
               onClick={() => void handleExtractOnboardingFile(primaryOnboardingFile)}
-              className="h-auto min-h-9 min-w-0 flex-1 justify-start gap-1.5 px-1.5 py-1 text-left text-xs font-medium text-foreground hover:bg-accent"
+              className="h-auto min-h-11 min-w-0 flex-1 justify-start gap-1.5 px-1.5 py-1 text-left text-xs font-medium text-foreground hover:bg-accent sm:min-h-9"
             >
               {docsController.extractingFile === primaryOnboardingFile ? (
-                <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin text-primary" />
+                <Loader2
+                  aria-hidden
+                  className="size-3.5 shrink-0 animate-spin text-primary motion-reduce:animate-none"
+                />
               ) : (
                 <CalendarPlus aria-hidden className="size-3.5 shrink-0 text-primary" />
               )}
-              <span className="truncate">
+              <span title={primaryOnboardingFile} className="truncate">
                 {docsController.extractingFile === primaryOnboardingFile
                   ? `Extraindo horários de ${primaryOnboardingFile}…`
                   : `Extrair horários de ${primaryOnboardingFile}`}
@@ -952,7 +955,10 @@ function AuthenticatedChat({
             role="status"
             className="flex items-center gap-2 text-sm text-muted-foreground"
           >
-            <span className="size-2 animate-pulse rounded-full bg-primary" />
+            <span
+              aria-hidden="true"
+              className="size-2 animate-pulse rounded-full bg-primary motion-reduce:animate-none"
+            />
             {stages[stage]}…
           </div>
         )}
@@ -1005,9 +1011,11 @@ function AuthenticatedChat({
         <label htmlFor="vezo-chat-input" className="sr-only">
           Sua pergunta
         </label>
-        <div className="rounded-xl border bg-card p-1.5 transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20">
+        <div className="rounded-xl border bg-card p-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50">
           <textarea
             id="vezo-chat-input"
+            name="question"
+            autoComplete="off"
             value={question}
             onChange={(event) => {
               setQuestion(event.target.value);
@@ -1028,6 +1036,11 @@ function AuthenticatedChat({
           <div className="flex items-center justify-between gap-2 px-1 pt-0.5">
             <ChatComposerMediaActions controller={docsController} />
             <div className="flex items-center gap-2">
+              {question.trim().length > 0 && question.trim().length < 5 && (
+                <span aria-live="polite" className="text-xs text-muted-foreground">
+                  Mínimo de 5 caracteres
+                </span>
+              )}
               {showCharCount && (
                 <span
                   className={cn(
@@ -1044,9 +1057,13 @@ function AuthenticatedChat({
                 type="submit"
                 size="icon-sm"
                 disabled={!valid || pending || historyLoading}
-                aria-label="Enviar pergunta"
+                aria-label={pending ? "Enviando pergunta…" : "Enviar pergunta"}
               >
-                <ArrowUp aria-hidden />
+                {pending ? (
+                  <Loader2 aria-hidden className="animate-spin motion-reduce:animate-none" />
+                ) : (
+                  <ArrowUp aria-hidden />
+                )}
               </Button>
             </div>
           </div>
@@ -1059,11 +1076,18 @@ function AuthenticatedChat({
   );
 }
 
-export function ChatPanel({ className }: { className?: string }) {
+export function ChatPanel({
+  className,
+  headingAs = "h2",
+}: {
+  className?: string;
+  headingAs?: "h1" | "h2";
+}) {
   const { state, refresh } = useSession();
   const handleSessionExpired = useCallback(() => {
     void refresh();
   }, [refresh]);
+  const Heading = headingAs;
 
   return (
     <section
@@ -1071,9 +1095,9 @@ export function ChatPanel({ className }: { className?: string }) {
       className={cn("flex min-h-0 min-w-0 flex-col gap-2.5 lg:gap-3", className)}
     >
       <header className="flex shrink-0 flex-col gap-0.5">
-        <h2 id="chat-titulo" className="text-lg font-semibold sm:text-xl">
+        <Heading id="chat-titulo" className="text-lg font-semibold text-balance sm:text-xl">
           Assistente Vezo
-        </h2>
+        </Heading>
         <p className="text-xs text-muted-foreground sm:text-sm">
           Responde com fontes dos documentos e organiza sua rotina com sua confirmação.
         </p>

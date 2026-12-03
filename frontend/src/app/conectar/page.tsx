@@ -94,14 +94,15 @@ export default function ConectarPage() {
   }, []);
 
   const rawCode = normalizeCodeChars(code);
-  const canSubmit = rawCode.length === 12 && !submitting;
   const alreadyAuthenticated =
     state.status === "authenticated" && state.session.preferences.consent_accepted;
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting) return;
     if (rawCode.length < 12) {
       setError("Digite os 12 caracteres do código exibido no outro dispositivo.");
+      document.getElementById("pairing-code")?.focus();
       return;
     }
 
@@ -139,7 +140,7 @@ export default function ConectarPage() {
           <Smartphone aria-hidden className="size-5" />
           <span className="text-sm font-medium">Acesso em outro dispositivo</span>
         </div>
-        <h1 className="text-2xl font-semibold tracking-tight lg:text-3xl">
+        <h1 className="text-2xl font-semibold tracking-tight text-balance lg:text-3xl">
           Conectar sua rotina
         </h1>
         <p className="text-sm text-muted-foreground">
@@ -202,9 +203,9 @@ export default function ConectarPage() {
                   if (error) setError(null);
                 }}
                 aria-invalid={Boolean(error)}
-                aria-describedby="pairing-code-help"
+                aria-describedby={error ? "pairing-code-help pairing-code-error" : "pairing-code-help"}
                 disabled={submitting}
-                className="h-12 text-center font-mono text-lg tracking-[0.16em] uppercase"
+                className="h-12 text-center font-mono text-lg tracking-[0.16em] uppercase tabular-nums"
               />
               <p id="pairing-code-help" className="text-xs text-muted-foreground">
                 Você pode colar ou digitar com ou sem hífens.
@@ -220,8 +221,9 @@ export default function ConectarPage() {
                 id="device-label"
                 name="device_label"
                 type="text"
+                autoComplete="off"
                 maxLength={80}
-                placeholder="Ex.: Celular, Notebook da faculdade"
+                placeholder="Ex.: Celular, Notebook da faculdade…"
                 value={deviceLabel}
                 onChange={(e) => setCustomDeviceLabel(e.target.value)}
                 disabled={submitting}
@@ -232,16 +234,16 @@ export default function ConectarPage() {
             </div>
 
             {error ? (
-              <Alert variant="destructive">
+              <Alert id="pairing-code-error" variant="destructive">
                 <ShieldAlert aria-hidden />
                 <AlertTitle>Não foi possível conectar</AlertTitle>
                 <AlertDescription>{error}</AlertDescription>
               </Alert>
             ) : null}
 
-            <Button type="submit" size="lg" className="min-h-11 w-full" disabled={!canSubmit}>
+            <Button type="submit" size="lg" className="min-h-11 w-full" disabled={submitting}>
               {submitting ? (
-                <Loader2 aria-hidden className="animate-spin" />
+                <Loader2 aria-hidden className="animate-spin motion-reduce:animate-none" />
               ) : (
                 <Link2 aria-hidden />
               )}

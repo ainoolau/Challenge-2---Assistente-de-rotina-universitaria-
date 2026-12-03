@@ -116,6 +116,31 @@
     overflow-x: clip;
   }
 
+  /* Alvos interativos sem atraso de double-tap zoom no mobile */
+  :where(a, button, input, select, textarea, summary, [role="button"], [role="radio"], [role="tab"]) {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Evita bounce elástico apenas em ponteiros finos (desktop), preservando pull-to-refresh mobile */
+  @media (pointer: fine) {
+    html {
+      overscroll-behavior: none;
+    }
+  }
+
+  /* Garante que o cabeçalho fixo nunca cubra âncoras ou cabeçalhos focados */
+  :where(h1, h2, h3, [id]) {
+    scroll-margin-top: 5rem;
+  }
+
+  /* Contraste explícito em <option> nativos no modo escuro (Windows Chrome/Edge) */
+  select option,
+  select optgroup {
+    background-color: var(--popover);
+    color: var(--popover-foreground);
+  }
+
   /* Foco visível acessível (WCAG AA) em todos os controles interativos */
   :where(a, button, input, select, textarea, [tabindex]):focus-visible {
     outline: 2px solid var(--ring);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useId } from "react";
+import { useId, type KeyboardEvent } from "react";
 
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -18,7 +18,7 @@ import {
 import { MODALITY_LABELS, MODALITY_OPTIONS } from "./schedule-utils";
 
 const compactSelectClass =
-  "h-11 w-full min-w-0 rounded-lg border border-input bg-card px-2.5 text-sm text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30";
+  "h-11 w-full min-w-0 rounded-lg border border-input bg-card px-2.5 text-sm text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 
 export function derivePeriodPreset(
   durationWeeks: number | null,
@@ -73,7 +73,7 @@ export function WeekdayToggleGrid({
         })}
       </div>
       {error ? (
-        <p id={errorId} className="text-sm text-destructive-subtle-foreground">
+        <p id={errorId} role="alert" className="text-sm text-destructive-subtle-foreground">
           {error}
         </p>
       ) : null}
@@ -112,6 +112,21 @@ export function RecurrencePeriodField({
     onChange({ durationWeeks: found?.weeks ?? null, untilDate: null });
   }
 
+  function handlePresetKeyDown(event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+    event.preventDefault();
+    const delta = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1;
+    const nextIndex =
+      (currentIndex + delta + RECURRENCE_PERIOD_OPTIONS.length) % RECURRENCE_PERIOD_OPTIONS.length;
+    const nextOpt = RECURRENCE_PERIOD_OPTIONS[nextIndex];
+    if (nextOpt) {
+      selectPreset(nextOpt.value);
+      const buttons =
+        event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+      buttons?.[nextIndex]?.focus();
+    }
+  }
+
   return (
     <div className="flex flex-col gap-2">
       <span id={`${fieldId}-label`} className="text-sm font-medium">
@@ -122,7 +137,7 @@ export function RecurrencePeriodField({
         aria-labelledby={`${fieldId}-label`}
         className="flex flex-wrap gap-1.5"
       >
-        {RECURRENCE_PERIOD_OPTIONS.map((option) => {
+        {RECURRENCE_PERIOD_OPTIONS.map((option, idx) => {
           const active = preset === option.value;
           return (
             <button
@@ -131,8 +146,9 @@ export function RecurrencePeriodField({
               role="radio"
               aria-checked={active}
               onClick={() => selectPreset(option.value)}
+              onKeyDown={(event) => handlePresetKeyDown(event, idx)}
               className={cn(
-                "min-h-10 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:text-sm",
+                "min-h-11 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:min-h-10 sm:text-sm",
                 active
                   ? "border-primary bg-accent text-accent-foreground"
                   : "border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -151,6 +167,7 @@ export function RecurrencePeriodField({
           </Label>
           <Input
             id={`${fieldId}-until`}
+            name="until_date"
             type="date"
             min={minDateKey || undefined}
             value={untilDate ?? ""}
@@ -159,12 +176,13 @@ export function RecurrencePeriodField({
             }
             aria-invalid={error ? true : undefined}
             aria-describedby={error && errorId ? errorId : undefined}
+            className="font-mono tabular-nums"
           />
         </div>
       ) : null}
 
       {error ? (
-        <p id={errorId} className="text-sm text-destructive-subtle-foreground">
+        <p id={errorId} role="alert" className="text-sm text-destructive-subtle-foreground">
           {error}
         </p>
       ) : null}
@@ -207,7 +225,7 @@ export function FlexibleDaysOverrideSection({
           type="checkbox"
           checked={enabled}
           onChange={(event) => onToggleEnabled(event.target.checked)}
-          className="size-4 shrink-0 accent-primary"
+          className="size-5 shrink-0 accent-primary"
         />
         <span>Horário ou modalidade diferente em algum dia?</span>
       </label>
@@ -235,6 +253,7 @@ export function FlexibleDaysOverrideSection({
                   <div className="w-40 shrink-0">
                     <select
                       id={`${rowId}-modality`}
+                      name={`modality_${day.code}`}
                       aria-label={`Modalidade em ${day.long}`}
                       value={current.modality}
                       onChange={(event) => {
@@ -300,7 +319,9 @@ export function FlexibleDaysOverrideSection({
                       </Label>
                       <Input
                         id={`${rowId}-before`}
+                        name={`commute_before_${day.code}`}
                         type="number"
+                        inputMode="numeric"
                         min={0}
                         max={180}
                         value={current.commuteBeforeMinutes}
@@ -324,7 +345,9 @@ export function FlexibleDaysOverrideSection({
                       </Label>
                       <Input
                         id={`${rowId}-after`}
+                        name={`commute_after_${day.code}`}
                         type="number"
+                        inputMode="numeric"
                         min={0}
                         max={180}
                         value={current.commuteAfterMinutes}
@@ -348,7 +371,7 @@ export function FlexibleDaysOverrideSection({
       ) : null}
 
       {error ? (
-        <p id={errorId} className="text-sm text-destructive-subtle-foreground">
+        <p id={errorId} role="alert" className="text-sm text-destructive-subtle-foreground">
           {error}
         </p>
       ) : null}

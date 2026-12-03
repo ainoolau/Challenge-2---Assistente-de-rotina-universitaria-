@@ -208,7 +208,7 @@ function DevicePairingDialogContent({
   }
 
   return (
-    <DialogContent className="sm:max-w-md">
+    <DialogContent className="max-h-[90dvh] overflow-y-auto overscroll-contain sm:max-w-md">
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2">
           <QrCode aria-hidden className="size-4 text-primary" />
@@ -216,14 +216,24 @@ function DevicePairingDialogContent({
         </DialogTitle>
         <DialogDescription>
           Escaneie o QR Code com a câmera do outro aparelho ou abra{" "}
-          <span className="font-medium text-foreground">/conectar</span> e digite o código.
+          <span translate="no" className="font-medium text-foreground">
+            /conectar
+          </span>{" "}
+          e digite o código.
         </DialogDescription>
       </DialogHeader>
 
       <div className="flex flex-col items-center gap-4 py-1">
         {loading && !pairing ? (
-          <div className="flex h-56 w-full flex-col items-center justify-center gap-2 rounded-xl border bg-muted/30">
-            <Loader2 aria-hidden className="size-6 animate-spin text-primary" />
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex h-56 w-full flex-col items-center justify-center gap-2 rounded-xl border bg-muted/30"
+          >
+            <Loader2
+              aria-hidden
+              className="size-6 animate-spin text-primary motion-reduce:animate-none"
+            />
             <p className="text-sm text-muted-foreground">Gerando código seguro…</p>
           </div>
         ) : null}
@@ -242,7 +252,10 @@ function DevicePairingDialogContent({
                 disabled={loading}
                 onClick={handleRegenerate}
               >
-                <RefreshCw aria-hidden className={cn(loading && "animate-spin")} />
+                <RefreshCw
+                  aria-hidden
+                  className={cn(loading && "animate-spin motion-reduce:animate-none")}
+                />
                 Tentar novamente
               </Button>
             </AlertDescription>
@@ -269,7 +282,7 @@ function DevicePairingDialogContent({
                 onClick={handleRegenerate}
               >
                 {loading ? (
-                  <Loader2 aria-hidden className="animate-spin" />
+                  <Loader2 aria-hidden className="animate-spin motion-reduce:animate-none" />
                 ) : (
                   <RefreshCw aria-hidden />
                 )}
@@ -300,7 +313,6 @@ function DevicePairingDialogContent({
               ) : null}
 
               <div
-                aria-live="polite"
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium",
                   isExpiringSoon
@@ -321,7 +333,8 @@ function DevicePairingDialogContent({
                 <span className="text-xs text-muted-foreground">Código de uso único</span>
                 <output
                   aria-label="Código de conexão"
-                  className="select-all font-mono text-xl font-semibold tracking-[0.16em] text-foreground sm:text-2xl"
+                  translate="no"
+                  className="select-all font-mono text-xl font-semibold tracking-[0.16em] text-foreground tabular-nums sm:text-2xl"
                 >
                   {pairing.code}
                 </output>
@@ -357,6 +370,16 @@ function DevicePairingDialogContent({
 
               <p className="text-center text-xs text-muted-foreground">
                 O código funciona uma única vez. Não compartilhe com terceiros.
+              </p>
+
+              <p role="status" aria-live="polite" className="sr-only">
+                {copied === "code"
+                  ? "Código copiado para a área de transferência."
+                  : copied === "link"
+                    ? "Link de conexão copiado para a área de transferência."
+                    : isExpiringSoon
+                      ? "Atenção: o código expira em menos de 1 minuto."
+                      : ""}
               </p>
             </>
           )

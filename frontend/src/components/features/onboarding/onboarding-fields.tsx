@@ -6,13 +6,13 @@ import { cn } from "@/lib/utils";
 
 /** Mesmo visual do `Input` (shadcn) para o `<select>` nativo — acessível e sem JS extra. */
 export const selectClassName =
-  "h-11 w-full min-w-0 rounded-lg border border-input bg-card px-3 text-base outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:bg-input/30";
+  "h-11 w-full min-w-0 rounded-lg border border-input bg-card px-3 text-base text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20";
 
 /** Mensagem inline de erro de campo (DESIGN.md §4.2 — estado 422). */
 export function FieldMessage({ id, children }: { id: string; children?: ReactNode }) {
   if (!children) return null;
   return (
-    <p id={id} className="text-sm text-destructive-subtle-foreground">
+    <p id={id} role="alert" className="text-sm text-destructive-subtle-foreground">
       {children}
     </p>
   );

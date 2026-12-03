@@ -98,6 +98,7 @@ export function StepWellbeing({
         <Label htmlFor={ids.timezone}>Fuso horário</Label>
         <select
           id={ids.timezone}
+          name="timezone"
           className={selectClassName}
           value={draft.timezone}
           onChange={(event) => onChange({ timezone: event.target.value })}
@@ -270,7 +271,10 @@ export function StepWellbeing({
         ) : null}
 
         {assessment?.level === "caution" ? (
-          <p className="flex items-start gap-2 text-xs text-muted-foreground">
+          <p
+            aria-live="polite"
+            className="flex items-start gap-2 text-xs text-muted-foreground"
+          >
             <Info aria-hidden className="mt-0.5 size-3.5 shrink-0" />
             <span>
               Menos de 7h pode reduzir foco nos estudos. Recomendamos 7h–9h sempre que possível.
