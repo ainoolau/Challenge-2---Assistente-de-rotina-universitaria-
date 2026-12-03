@@ -2,13 +2,15 @@
 
 import {
   AlertTriangle,
-  CalendarDays,
   Check,
   ChevronDown,
   Loader2,
+  Monitor,
+  Moon,
   Plus,
   ShieldAlert,
   ShieldCheck,
+  Sun,
   Trash2,
 } from "lucide-react";
 import Link from "next/link";
@@ -35,6 +37,7 @@ import { PrivacySummaryTopics } from "@/components/features/onboarding/step-cons
 import { StepWellbeing } from "@/components/features/onboarding/step-wellbeing";
 import { toDateKey, toLocalTimeHHMM } from "@/components/features/routine/schedule-utils";
 import { useSession } from "@/components/providers/session-provider";
+import { useTheme, type ThemeMode } from "@/components/providers/theme-provider";
 import { ErrorState } from "@/components/states/error-state";
 import { PageSkeleton } from "@/components/states/loading-state";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -50,7 +53,18 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ApiError, api, isApiError } from "@/lib/api";
+import { cn } from "@/lib/utils";
 import type { ScheduleItemResponse, SessionPreferences } from "@/types/api";
+
+const THEME_OPTIONS: ReadonlyArray<{
+  value: ThemeMode;
+  label: string;
+  icon: typeof Sun;
+}> = [
+  { value: "light", label: "Claro", icon: Sun },
+  { value: "dark", label: "Escuro", icon: Moon },
+  { value: "system", label: "Automático", icon: Monitor },
+];
 
 function toMinutes(hhmm: string): number {
   const [h, m] = hhmm.split(":").map(Number);
@@ -107,7 +121,7 @@ export function SettingsView() {
       <header className="flex flex-col gap-1">
         <h1 className="text-2xl font-semibold lg:text-3xl">Ajustes</h1>
         <p className="text-sm text-muted-foreground">
-          Edite as preferências da sua rotina, sono protegido e gerencie sua privacidade.
+          Personalize sono, ritmo de estudo, aparência e gerencie sua privacidade.
         </p>
       </header>
 
@@ -124,6 +138,7 @@ export function SettingsView() {
 
 function AuthenticatedSettings({ preferences }: { preferences: SessionPreferences }) {
   const { setPreferences, revokeSession, refresh } = useSession();
+  const { theme, setTheme } = useTheme();
   const router = useRouter();
 
   const [wellbeing, setWellbeing] = useState<WellbeingDraft>(() => initialWellbeing(preferences));
@@ -222,13 +237,13 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
 
   return (
     <div className="flex flex-col gap-6">
-      {/* Card 1 — Preferências editáveis */}
+      {/* Card 1 — Sono, ritmo e aparência */}
       <Card>
         <CardHeader>
-          <CardTitle>Sono e ritmo de estudo</CardTitle>
+          <CardTitle>Sono, ritmo e aparência</CardTitle>
           <CardDescription>
-            Ajuste apenas o que você já configurou: fuso horário, sono protegido e duração dos
-            blocos de estudo.
+            Ajuste seu fuso horário, sono protegido, duração dos blocos de estudo e o tema do
+            aplicativo.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-5">
@@ -306,7 +321,16 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
             </Alert>
           ) : null}
 
-          <div className="flex flex-col gap-2 border-t pt-4 sm:flex-row sm:justify-end">
+          <div className="flex flex-col-reverse gap-2 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
+            <Button
+              type="button"
+              variant="ghost"
+              className="h-auto min-h-11 justify-start whitespace-normal px-2 py-2 text-left text-muted-foreground hover:text-foreground"
+              onClick={() => setRecurringOpen(true)}
+            >
+              <Plus aria-hidden className="size-4 shrink-0" />
+              Adicionar compromissos recorrentes
+            </Button>
             <Button
               type="button"
               size="lg"
@@ -317,49 +341,55 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
               {saving ? "Salvando…" : "Salvar preferências"}
             </Button>
           </div>
-        </CardContent>
-      </Card>
 
-      {/* Card 2 — Atalhos da rotina e persistência */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Rotina e sessão</CardTitle>
-          <CardDescription>
-            Gerencie seus compromissos e metas ou cadastre novas disciplinas recorrentes.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-4">
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <Button asChild variant="outline" className="min-h-11">
-              <Link href="/">
-                <CalendarDays aria-hidden />
-                Gerenciar agenda e metas
-              </Link>
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              className="h-auto min-h-11 whitespace-normal py-2.5 text-center"
-              onClick={() => setRecurringOpen(true)}
+          <section aria-labelledby="appearance-heading" className="flex flex-col gap-3 border-t pt-5">
+            <div className="flex flex-col gap-0.5">
+              <h2 id="appearance-heading" className="text-sm font-medium text-foreground">
+                Aparência
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Escolha o tema aplicado imediatamente neste navegador.
+              </p>
+            </div>
+
+            <div
+              role="radiogroup"
+              aria-labelledby="appearance-heading"
+              className="grid grid-cols-3 gap-1 rounded-lg border bg-background p-1"
             >
-              <Plus aria-hidden className="shrink-0" />
-              Adicionar compromissos recorrentes
-            </Button>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Sua rotina fica salva automaticamente neste navegador por até 30 dias, sem conta nem
-            senha. Se abrir em outro dispositivo ou aba anônima, será iniciada uma nova sessão.
-          </p>
+              {THEME_OPTIONS.map((option) => {
+                const active = theme === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => setTheme(option.value)}
+                    className={cn(
+                      "flex min-h-11 cursor-pointer flex-col items-center justify-center gap-1 rounded-md px-2 py-2 text-xs font-medium transition-colors sm:flex-row sm:gap-2 sm:px-3 sm:text-sm",
+                      active
+                        ? "bg-accent text-accent-foreground shadow-xs"
+                        : "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
+                    )}
+                  >
+                    <option.icon aria-hidden className="size-4 shrink-0" />
+                    <span>{option.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
         </CardContent>
       </Card>
 
-      {/* Card 3 — Privacidade & LGPD (sem checkbox desmarcável) */}
+      {/* Card 2 — Sessão e privacidade (sem checkbox desmarcável) */}
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <CardTitle className="flex items-center gap-2">
               <ShieldCheck aria-hidden className="size-5 text-primary" />
-              Privacidade e LGPD
+              Sessão e privacidade
             </CardTitle>
             <Badge variant="success">Consentimento ativo</Badge>
           </div>
@@ -370,6 +400,10 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
+          <p className="text-sm text-muted-foreground">
+            Sua rotina fica salva automaticamente neste navegador por até 30 dias, sem conta nem
+            senha. Se abrir em outro dispositivo ou aba anônima, será iniciada uma nova sessão.
+          </p>
           <p className="text-sm text-muted-foreground">
             O uso do Vezo depende do seu consentimento explícito. Você pode consultar o resumo do
             tratamento de dados ou revogar seu consentimento apagando imediatamente toda a sessão.

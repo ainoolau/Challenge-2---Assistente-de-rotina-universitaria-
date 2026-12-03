@@ -13,7 +13,7 @@
 @import "../styles/tokens.css";
 
 /* O tema escuro é ativado pela classe `.dark` no <html> (mesma convenção de tokens.css). */
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:is(.dark, .dark *));
 
 /*
  * `inline` faz os utilitários usarem diretamente `var(--token)`, garantindo que a troca
