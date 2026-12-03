@@ -7,7 +7,6 @@ import {
   Loader2,
   Monitor,
   Moon,
-  Plus,
   ShieldAlert,
   ShieldCheck,
   Sun,
@@ -19,23 +18,17 @@ import { useEffect, useMemo, useState } from "react";
 
 import {
   describeFieldErrors,
-  expandOccurrences,
   hasErrors,
   initialWellbeing,
   toPreferencesUpdate,
   validateWellbeing,
-  type CommitmentDraft,
   type FieldErrors,
   type WellbeingDraft,
   type WellbeingErrorField,
 } from "@/components/features/onboarding/onboarding-model";
-import {
-  StepCommitments,
-  type CommitmentFailure,
-} from "@/components/features/onboarding/step-commitments";
 import { PrivacySummaryTopics } from "@/components/features/onboarding/step-consent";
 import { StepWellbeing } from "@/components/features/onboarding/step-wellbeing";
-import { toDateKey, toLocalTimeHHMM } from "@/components/features/routine/schedule-utils";
+import { toLocalTimeHHMM } from "@/components/features/routine/schedule-utils";
 import { useSession } from "@/components/providers/session-provider";
 import { useTheme, type ThemeMode } from "@/components/providers/theme-provider";
 import { ErrorState } from "@/components/states/error-state";
@@ -148,9 +141,6 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
   const [saveError, setSaveError] = useState<ApiError | null>(null);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
   const [sleepCollisions, setSleepCollisions] = useState<string[]>([]);
-
-  // Modal secundário para adicionar compromissos recorrentes sem passar por LGPD
-  const [recurringOpen, setRecurringOpen] = useState(false);
 
   // Modal de revogação LGPD + exclusão completa dos dados
   const [revokeOpen, setRevokeOpen] = useState(false);
@@ -321,16 +311,7 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
             </Alert>
           ) : null}
 
-          <div className="flex flex-col-reverse gap-2 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
-            <Button
-              type="button"
-              variant="ghost"
-              className="h-auto min-h-11 justify-start whitespace-normal px-2 py-2 text-left text-muted-foreground hover:text-foreground"
-              onClick={() => setRecurringOpen(true)}
-            >
-              <Plus aria-hidden className="size-4 shrink-0" />
-              Adicionar compromissos recorrentes
-            </Button>
+          <div className="flex flex-col-reverse gap-2 border-t pt-4 sm:flex-row sm:items-center sm:justify-end">
             <Button
               type="button"
               size="lg"
@@ -488,142 +469,6 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      {/* Modal secundário para cadastrar compromissos recorrentes */}
-      <RecurringCommitmentsDialog
-        open={recurringOpen}
-        onOpenChange={setRecurringOpen}
-        preferences={preferences}
-      />
     </div>
-  );
-}
-
-function RecurringCommitmentsDialog({
-  open,
-  onOpenChange,
-  preferences,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  preferences: SessionPreferences;
-}) {
-  const [today] = useState(() => new Date());
-  const todayKey = toDateKey(today, preferences.timezone);
-  const [commitments, setCommitments] = useState<CommitmentDraft[]>([]);
-  const [editing, setEditing] = useState<CommitmentDraft | null>(null);
-  const [savedKeys, setSavedKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const [failures, setFailures] = useState<Record<string, CommitmentFailure>>({});
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  function resetAndClose() {
-    setCommitments([]);
-    setEditing(null);
-    setSavedKeys(new Set());
-    setFailures({});
-    setError(null);
-    onOpenChange(false);
-  }
-
-  async function handleSaveCommitments() {
-    if (editing) {
-      setError("Finalize ou cancele o compromisso aberto antes de salvar.");
-      return;
-    }
-    const pending = expandOccurrences(commitments, preferences.timezone, today).filter(
-      (occ) => !savedKeys.has(occ.key),
-    );
-    if (pending.length === 0) {
-      resetAndClose();
-      return;
-    }
-
-    setSubmitting(true);
-    setError(null);
-    const saved = new Set(savedKeys);
-    const found: Record<string, CommitmentFailure> = {};
-
-    for (const occurrence of pending) {
-      try {
-        await api.schedule.create(occurrence.payload);
-        saved.add(occurrence.key);
-      } catch (cause) {
-        const apiError = isApiError(cause)
-          ? cause
-          : new ApiError(0, "unknown", "Não foi possível salvar este compromisso.");
-        const isSleep =
-          apiError.kind === "conflict" && apiError.message.toLowerCase().includes("sono");
-        const previous = found[occurrence.commitmentId];
-        found[occurrence.commitmentId] = {
-          labels: [...(previous?.labels ?? []), occurrence.slotLabel],
-          message: apiError.message,
-          kind: isSleep ? "sleep" : apiError.kind === "validation" ? "validation" : "other",
-        };
-      }
-    }
-
-    setSavedKeys(saved);
-    setFailures(found);
-    setSubmitting(false);
-
-    if (saved.size > savedKeys.size) {
-      window.dispatchEvent(new Event("vezo:schedule-updated"));
-    }
-
-    if (Object.keys(found).length === 0) {
-      resetAndClose();
-    }
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={(next) => !submitting && (next ? onOpenChange(true) : resetAndClose())}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>Adicionar compromissos recorrentes</DialogTitle>
-          <DialogDescription>
-            Cadastre disciplinas semanais ou eventos extras. Os itens já salvos na sua agenda
-            permanecem intactos.
-          </DialogDescription>
-        </DialogHeader>
-
-        <StepCommitments
-          commitments={commitments}
-          defaultDateKey={todayKey}
-          onChange={setCommitments}
-          savedKeys={savedKeys}
-          failures={failures}
-          editing={editing}
-          onEditingChange={setEditing}
-        />
-
-        {error ? (
-          <Alert variant="destructive">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        ) : null}
-
-        <DialogFooter className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-          <Button
-            type="button"
-            variant="outline"
-            className="min-h-11"
-            disabled={submitting}
-            onClick={resetAndClose}
-          >
-            Fechar
-          </Button>
-          <Button
-            type="button"
-            className="min-h-11"
-            disabled={submitting || commitments.length === 0 || editing !== null}
-            onClick={() => void handleSaveCommitments()}
-          >
-            {submitting ? <Loader2 aria-hidden className="animate-spin" /> : <Check aria-hidden />}
-            {submitting ? "Salvando…" : "Salvar na agenda"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }

@@ -13,12 +13,14 @@ import { ApiError, api, isApiError } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { SessionPreferences, SessionResponse } from "@/types/api";
 
-import { formatDayHeader, getWeekKeys, toDateKey } from "../routine/schedule-utils";
+import { toDateKey } from "../routine/schedule-utils";
 import {
   STEPS,
+  buildScheduleRuleFromDraft,
+  buildSingleItemFromDraft,
   clearOnboardingDraft,
   describeFieldErrors,
-  expandOccurrences,
+  formatCommitmentSchedule,
   hasErrors,
   initialWellbeing,
   loadOnboardingDraft,
@@ -203,15 +205,6 @@ function OnboardingWizard({
   }, [sessionExpiredNotice, stepIndex, consent, clearSessionExpiredNotice]);
 
   const todayKey = toDateKey(today, wellbeing.timezone);
-  const projectedOccurrences = expandOccurrences(commitments, wellbeing.timezone, today);
-  const referenceAnchorKey =
-    projectedOccurrences
-      .map((occ) => occ.payload.start.slice(0, 10))
-      .sort()[0] ?? todayKey;
-  const weekKeys = getWeekKeys(referenceAnchorKey);
-  const weekLabel = `${formatDayHeader(weekKeys[0] ?? "").dayMonth} a ${
-    formatDayHeader(weekKeys[6] ?? "").dayMonth
-  }`;
   const failureCount = Object.keys(failures).length;
 
   function goTo(id: StepId) {
@@ -301,19 +294,23 @@ function OnboardingWizard({
       return;
     }
 
-    // 2) Compromissos fixos — só os que ainda não foram salvos (retentativa segura).
-    const pending = expandOccurrences(commitments, wellbeing.timezone, today).filter(
-      (occurrence) => !savedKeys.has(occurrence.key),
-    );
+    // 2) Compromissos fixos — regras recorrentes (POST /schedule/rules) e pontuais (POST /schedule).
+    const pending = commitments.filter((commitment) => !savedKeys.has(commitment.id));
     const saved = new Set(savedKeys);
     const found: Record<string, CommitmentFailure> = {};
     let fatal: ApiError | null = null;
 
-    for (const [index, occurrence] of pending.entries()) {
+    for (const [index, commitment] of pending.entries()) {
       setProgress(`Salvando compromissos (${index + 1} de ${pending.length})…`);
       try {
-        await api.schedule.create(occurrence.payload);
-        saved.add(occurrence.key);
+        if (commitment.recurrenceMode === "weekly") {
+          const rulePayload = buildScheduleRuleFromDraft(commitment, todayKey);
+          await api.schedule.createRule(rulePayload);
+        } else {
+          const itemPayload = buildSingleItemFromDraft(commitment, wellbeing.timezone);
+          await api.schedule.create(itemPayload);
+        }
+        saved.add(commitment.id);
       } catch (error) {
         const apiError = toApiError(error, "Não foi possível salvar este compromisso.");
         if (["network", "unauthorized", "unavailable", "unknown"].includes(apiError.kind)) {
@@ -327,9 +324,8 @@ function OnboardingWizard({
           : apiError.kind === "validation"
             ? describeFieldErrors(apiError.fieldErrors).join(" ") || apiError.message
             : apiError.message;
-        const previous = found[occurrence.commitmentId];
-        found[occurrence.commitmentId] = {
-          labels: [...(previous?.labels ?? []), occurrence.slotLabel],
+        found[commitment.id] = {
+          labels: [formatCommitmentSchedule(commitment)],
           message,
           kind: isSleep ? "sleep" : apiError.kind === "validation" ? "validation" : "other",
         };
@@ -612,7 +608,6 @@ function OnboardingWizard({
               commitments={commitments}
               attachments={attachments}
               savedKeys={savedKeys}
-              weekLabel={weekLabel}
               onGoTo={goTo}
             />
           </>

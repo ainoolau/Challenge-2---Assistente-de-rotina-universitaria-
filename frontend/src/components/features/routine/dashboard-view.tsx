@@ -51,6 +51,7 @@ import {
   type RoutineViewMode,
   addDaysToKey,
   buildHorizonForDay,
+  buildHorizonForRange,
   buildHorizonForWeek,
   buildPlanningHorizon,
   classifyConflictError,
@@ -268,13 +269,17 @@ function AuthenticatedRoutine({
   const timeZone = schedule?.preferences.timezone ?? sessionTimezone;
 
   const weekKeys = useMemo(() => getWeekKeys(anchorDateKey), [anchorDateKey]);
+  const monthGrid = useMemo(() => getMonthGridKeys(anchorDateKey), [anchorDateKey]);
 
   const activeHorizon = useMemo<Interval>(() => {
     if (viewMode === "hoje") {
       return buildHorizonForDay(anchorDateKey, timeZone);
     }
+    if (viewMode === "mes") {
+      return buildHorizonForRange(monthGrid.days, timeZone);
+    }
     return buildHorizonForWeek(weekKeys, timeZone);
-  }, [viewMode, anchorDateKey, weekKeys, timeZone]);
+  }, [viewMode, anchorDateKey, weekKeys, monthGrid.days, timeZone]);
 
   const planningWindow = useMemo(
     () => buildPlanningHorizon(weekKeys, timeZone),
@@ -704,7 +709,6 @@ function AuthenticatedRoutine({
   const visibleWeekKeys =
     focusedWeekDay === "all" ? weekKeys : weekKeys.filter((k) => k === focusedWeekDay);
   const weekRangeLabel = `${formatDayHeader(weekKeys[0]).dayMonth} – ${formatDayHeader(weekKeys[6]).dayMonth}`;
-  const monthGrid = getMonthGridKeys(anchorDateKey);
 
   return (
     <div className="flex min-w-0 flex-col gap-4 sm:gap-5">

@@ -8,14 +8,13 @@ import { Button } from "@/components/ui/button";
 import { formatFileSize } from "@/lib/file-validation";
 import { cn } from "@/lib/utils";
 
-import { MODALITY_LABELS } from "../routine/schedule-utils";
 import {
   KIND_LABEL,
   assessSleepWindow,
-  commitmentOccurrenceKeys,
   formatBuffersLabel,
-  formatCommitmentSchedule,
+  formatCommitmentSummary,
   formatMinutesLabel,
+  formatRecurrencePeriod,
   formatTimezoneLabel,
   type CommitmentDraft,
   type StepId,
@@ -64,7 +63,6 @@ export function StepReview({
   commitments,
   attachments = [],
   savedKeys,
-  weekLabel,
   onGoTo,
 }: {
   consent: boolean;
@@ -72,15 +70,31 @@ export function StepReview({
   commitments: CommitmentDraft[];
   attachments?: File[];
   savedKeys: ReadonlySet<string>;
-  weekLabel: string;
   onGoTo: (step: StepId) => void;
 }) {
-  const pendingCount = commitments.reduce(
-    (total, c) =>
-      total + commitmentOccurrenceKeys(c).filter((key) => !savedKeys.has(key)).length,
-    0,
-  );
+  const pendingCommitments = commitments.filter((c) => !savedKeys.has(c.id));
+  const pendingWeekly = pendingCommitments.filter((c) => c.recurrenceMode === "weekly").length;
+  const pendingOnce = pendingCommitments.length - pendingWeekly;
   const sleepAssessment = assessSleepWindow(wellbeing.sleepStart, wellbeing.sleepEnd);
+
+  function describePending(): string {
+    if (pendingCommitments.length === 0) {
+      return "Todos os compromissos já foram salvos.";
+    }
+    const parts: string[] = [];
+    if (pendingWeekly > 0) {
+      parts.push(
+        pendingWeekly === 1
+          ? "1 regra semanal recorrente"
+          : `${pendingWeekly} regras semanais recorrentes`,
+      );
+    }
+    if (pendingOnce > 0) {
+      parts.push(pendingOnce === 1 ? "1 evento pontual" : `${pendingOnce} eventos pontuais`);
+    }
+    const subject = parts.join(" e ");
+    return `${subject} ${pendingCommitments.length === 1 ? "será salvo" : "serão salvos"} na sua agenda.`;
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -134,15 +148,15 @@ export function StepReview({
           </p>
         ) : (
           <>
-            <p className="text-sm text-muted-foreground">
-              {pendingCount > 0
-                ? `${pendingCount} bloco(s) fixo(s) serão criados na semana de ${weekLabel}.`
-                : "Todos os compromissos já foram salvos."}
-            </p>
+            <p className="text-sm text-muted-foreground">{describePending()}</p>
             <ul className="flex flex-col gap-2">
               {commitments.map((c) => {
-                const keys = commitmentOccurrenceKeys(c);
-                const fullySaved = keys.length > 0 && keys.every((key) => savedKeys.has(key));
+                const fullySaved = savedKeys.has(c.id);
+                const periodLabel = formatRecurrencePeriod(c);
+                const buffersLabel =
+                  !c.hasFlexibleDays && c.modality !== "remoto"
+                    ? formatBuffersLabel(c.bufferBeforeMinutes, c.bufferAfterMinutes)
+                    : null;
                 return (
                   <li
                     key={c.id}
@@ -152,30 +166,13 @@ export function StepReview({
                       <span className="flex flex-wrap items-center gap-1.5 text-xs font-medium">
                         <span aria-hidden>{KIND_ICON[c.kind]}</span>
                         <span>{KIND_LABEL[c.kind]}</span>
-                        {c.modality !== "presencial" ? (
-                          <span>· {MODALITY_LABELS[c.modality]}</span>
-                        ) : null}
-                        {c.modality !== "remoto" &&
-                        formatBuffersLabel(
-                          c.bufferBeforeMinutes,
-                          c.bufferAfterMinutes,
-                        ) ? (
-                          <span>
-                            ·{" "}
-                            {formatBuffersLabel(
-                              c.bufferBeforeMinutes,
-                              c.bufferAfterMinutes,
-                            )}
-                          </span>
-                        ) : null}
+                        <span>· {periodLabel}</span>
+                        {buffersLabel ? <span>· {buffersLabel}</span> : null}
                         {c.allowOverlap ? <span>· Paralelo</span> : null}
                       </span>
                       <span className="line-clamp-2 text-sm font-semibold">{c.label}</span>
                       <span className="font-mono text-sm tabular-nums">
-                        {formatCommitmentSchedule(c)} ·{" "}
-                        <span className="whitespace-nowrap">
-                          {c.startTime} – {c.endTime}
-                        </span>
+                        {formatCommitmentSummary(c)}
                       </span>
                     </div>
                     {fullySaved ? (

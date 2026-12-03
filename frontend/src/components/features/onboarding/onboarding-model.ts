@@ -14,18 +14,20 @@
 import type { FieldError } from "@/lib/api";
 import type {
   PreferencesUpdateRequest,
+  RecurrenceDayEntry,
   ScheduleItemCreate,
   ScheduleModality,
+  ScheduleRuleCreate,
   SessionCreateRequest,
   SessionPreferences,
+  WeekdayCode,
 } from "@/types/api";
 
 import {
+  MODALITY_LABELS,
   addDaysToKey,
   buildZonedIso,
   formatDayHeader,
-  getWeekKeys,
-  toDateKey,
 } from "../routine/schedule-utils";
 
 // ---------------------------------------------------------------------------
@@ -50,18 +52,34 @@ export interface WellbeingDraft {
   bufferMinutes: number;
 }
 
+export interface CommitmentDayOverride {
+  /** "HH:MM" */
+  startTime: string;
+  /** "HH:MM" */
+  endTime: string;
+  modality: ScheduleModality;
+  commuteBeforeMinutes: number;
+  commuteAfterMinutes: number;
+}
+
+export type CommitmentDayOverrides = Partial<Record<WeekdayCode, CommitmentDayOverride>>;
+
 export interface CommitmentDraft {
   id: string;
   kind: CommitmentKind;
   label: string;
-  frequency: CommitmentFrequency;
-  /** Índices 0 (segunda) a 6 (domingo) da semana atual (usado quando frequency === "weekly"). */
+  recurrenceMode: CommitmentFrequency;
+  /** Índices 0 (domingo) a 6 (sábado) — usado quando recurrenceMode === "weekly". */
   weekdays: number[];
-  /** Data específica "YYYY-MM-DD" (usada quando frequency === "once"). */
+  /** Data específica "YYYY-MM-DD" (usada quando recurrenceMode === "once"). */
   dateKey: string;
-  /** "HH:MM" */
+  /** Duração em semanas (`null` = contínuo/sem fim definido; ex.: 4, 8, 16). */
+  durationWeeks: number | null;
+  /** Data final inclusiva "YYYY-MM-DD" quando o usuário escolhe "Até uma data…". */
+  untilDate: string | null;
+  /** "HH:MM" (horário padrão para dias sem override). */
   startTime: string;
-  /** "HH:MM" */
+  /** "HH:MM" (horário padrão para dias sem override). */
   endTime: string;
   modality: ScheduleModality;
   allowOverlap: boolean;
@@ -69,6 +87,9 @@ export interface CommitmentDraft {
   bufferBeforeMinutes: number;
   /** Deslocamento / margem depois do compromisso em minutos (0 a 180). */
   bufferAfterMinutes: number;
+  /** Habilita customização de horário/modalidade/deslocamento por dia quando há >= 2 dias. */
+  hasFlexibleDays?: boolean;
+  dayOverrides?: CommitmentDayOverrides;
 }
 
 export type StepId = "consent" | "wellbeing" | "commitments" | "review";
@@ -102,15 +123,40 @@ export const FREQUENCY_OPTIONS: readonly {
   { value: "once", label: "Data específica", hint: "Prova, consulta ou evento pontual" },
 ] as const;
 
-export const WEEKDAYS: readonly { short: string; long: string }[] = [
-  { short: "Seg", long: "segunda-feira" },
-  { short: "Ter", long: "terça-feira" },
-  { short: "Qua", long: "quarta-feira" },
-  { short: "Qui", long: "quinta-feira" },
-  { short: "Sex", long: "sexta-feira" },
-  { short: "Sáb", long: "sábado" },
-  { short: "Dom", long: "domingo" },
+export const WEEKDAYS: readonly {
+  index: number;
+  code: WeekdayCode;
+  short: string;
+  long: string;
+}[] = [
+  { index: 0, code: "sun", short: "Dom", long: "domingo" },
+  { index: 1, code: "mon", short: "Seg", long: "segunda-feira" },
+  { index: 2, code: "tue", short: "Ter", long: "terça-feira" },
+  { index: 3, code: "wed", short: "Qua", long: "quarta-feira" },
+  { index: 4, code: "thu", short: "Qui", long: "quinta-feira" },
+  { index: 5, code: "fri", short: "Sex", long: "sexta-feira" },
+  { index: 6, code: "sat", short: "Sáb", long: "sábado" },
 ] as const;
+
+export type RecurrencePeriodPreset = "continuous" | "4w" | "8w" | "16w" | "until";
+
+export const RECURRENCE_PERIOD_OPTIONS: readonly {
+  value: RecurrencePeriodPreset;
+  label: string;
+  weeks: number | null;
+}[] = [
+  { value: "continuous", label: "Contínuo", weeks: null },
+  { value: "4w", label: "4 semanas", weeks: 4 },
+  { value: "8w", label: "8 semanas", weeks: 8 },
+  { value: "16w", label: "Semestre (16 sem.)", weeks: 16 },
+  { value: "until", label: "Até data…", weeks: null },
+] as const;
+
+const VALID_WEEKDAY_CODES = new Set<WeekdayCode>(WEEKDAYS.map((w) => w.code));
+
+export function weekdayCodeFromIndex(index: number): WeekdayCode | null {
+  return WEEKDAYS[index]?.code ?? null;
+}
 
 export const MAX_BLOCK_OPTIONS = [30, 45, 60, 90, 120] as const;
 export const BUFFER_OPTIONS = [0, 10, 15, 30] as const;
@@ -198,15 +244,19 @@ export function emptyCommitment(
     id: newCommitmentId(),
     kind,
     label: "",
-    frequency: kind === "other" ? "once" : "weekly",
+    recurrenceMode: kind === "other" ? "once" : "weekly",
     weekdays: [],
     dateKey: defaultDateKey,
+    durationWeeks: null,
+    untilDate: null,
     startTime: "",
     endTime: "",
     modality: "presencial",
     allowOverlap: false,
     bufferBeforeMinutes: 0,
     bufferAfterMinutes: 0,
+    hasFlexibleDays: false,
+    dayOverrides: {},
   };
 }
 
@@ -220,43 +270,55 @@ export function exampleScenario(defaultDateKey: string): CommitmentDraft[] {
       id: newCommitmentId(),
       kind: "work",
       label: "Expediente de estágio",
-      frequency: "weekly",
-      weekdays: [0, 2, 4],
+      recurrenceMode: "weekly",
+      weekdays: [1, 3, 5],
       dateKey: defaultDateKey,
+      durationWeeks: null,
+      untilDate: null,
       startTime: "07:00",
       endTime: "13:00",
       modality: "presencial",
       allowOverlap: false,
       bufferBeforeMinutes: 40,
       bufferAfterMinutes: 40,
+      hasFlexibleDays: false,
+      dayOverrides: {},
     },
     {
       id: newCommitmentId(),
       kind: "class",
       label: "Aula de Estatística",
-      frequency: "weekly",
-      weekdays: [1, 3],
+      recurrenceMode: "weekly",
+      weekdays: [2, 4],
       dateKey: defaultDateKey,
+      durationWeeks: null,
+      untilDate: null,
       startTime: "19:00",
       endTime: "21:30",
       modality: "presencial",
       allowOverlap: false,
       bufferBeforeMinutes: 30,
       bufferAfterMinutes: 30,
+      hasFlexibleDays: false,
+      dayOverrides: {},
     },
     {
       id: newCommitmentId(),
       kind: "other",
       label: "Consulta médica",
-      frequency: "once",
+      recurrenceMode: "once",
       weekdays: [],
       dateKey: addDaysToKey(defaultDateKey, 2),
+      durationWeeks: null,
+      untilDate: null,
       startTime: "16:00",
       endTime: "17:00",
       modality: "presencial",
       allowOverlap: false,
       bufferBeforeMinutes: 20,
       bufferAfterMinutes: 20,
+      hasFlexibleDays: false,
+      dayOverrides: {},
     },
   ];
 }
@@ -421,7 +483,7 @@ export const ONBOARDING_UPLOADED_FILES_KEY = "vezo:onboarding-uploaded-files";
 export const ONBOARDING_UPLOAD_WARNINGS_KEY = "vezo:onboarding-upload-warnings";
 
 export interface OnboardingDraftSnapshot {
-  version: 1;
+  version: 2;
   stepIndex: number;
   consent: boolean;
   wellbeing: WellbeingDraft;
@@ -437,33 +499,82 @@ function isValidModality(value: unknown): value is ScheduleModality {
   return value === "presencial" || value === "remoto" || value === "hibrido";
 }
 
-function sanitizeCommitment(raw: unknown): CommitmentDraft | null {
+function clampMinutes(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(0, Math.min(180, Math.trunc(value)))
+    : 0;
+}
+
+function sanitizeDayOverrides(raw: unknown): CommitmentDayOverrides {
+  if (!raw || typeof raw !== "object") return {};
+  const result: CommitmentDayOverrides = {};
+  for (const [key, entry] of Object.entries(raw as Record<string, unknown>)) {
+    if (!VALID_WEEKDAY_CODES.has(key as WeekdayCode)) continue;
+    if (!entry || typeof entry !== "object") continue;
+    const obj = entry as Record<string, unknown>;
+    const modality = isValidModality(obj.modality) ? obj.modality : "presencial";
+    result[key as WeekdayCode] = {
+      startTime: typeof obj.startTime === "string" ? obj.startTime : "",
+      endTime: typeof obj.endTime === "string" ? obj.endTime : "",
+      modality,
+      commuteBeforeMinutes: modality === "remoto" ? 0 : clampMinutes(obj.commuteBeforeMinutes),
+      commuteAfterMinutes: modality === "remoto" ? 0 : clampMinutes(obj.commuteAfterMinutes),
+    };
+  }
+  return result;
+}
+
+function sanitizeCommitment(raw: unknown, isLegacyV1: boolean): CommitmentDraft | null {
   if (!raw || typeof raw !== "object") return null;
   const item = raw as Record<string, unknown>;
   if (typeof item.id !== "string" || !item.id) return null;
+
+  const rawMode = item.recurrenceMode ?? item.frequency;
+  const recurrenceMode: CommitmentFrequency = rawMode === "once" ? "once" : "weekly";
+
+  const rawWeekdays = Array.isArray(item.weekdays)
+    ? item.weekdays.filter(
+        (d): d is number => typeof d === "number" && Number.isInteger(d) && d >= 0 && d <= 6,
+      )
+    : [];
+  // Na versão 1 do rascunho, 0=Seg..5=Sáb, 6=Dom. Na versão 2, 0=Dom..6=Sáb.
+  const weekdays = Array.from(
+    new Set(isLegacyV1 ? rawWeekdays.map((d) => (d + 1) % 7) : rawWeekdays),
+  ).sort((a, b) => a - b);
+
+  const durationWeeks =
+    typeof item.durationWeeks === "number" &&
+    Number.isInteger(item.durationWeeks) &&
+    item.durationWeeks > 0 &&
+    item.durationWeeks <= 104
+      ? item.durationWeeks
+      : null;
+
+  const untilDate =
+    typeof item.untilDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.untilDate)
+      ? item.untilDate
+      : null;
+
+  const hasFlexibleDays = Boolean(item.hasFlexibleDays) && weekdays.length >= 2;
+  const dayOverrides = sanitizeDayOverrides(item.dayOverrides);
+
   return {
     id: item.id,
     kind: isValidCommitmentKind(item.kind) ? item.kind : "class",
     label: typeof item.label === "string" ? item.label : "",
-    frequency: item.frequency === "once" ? "once" : "weekly",
-    weekdays: Array.isArray(item.weekdays)
-      ? item.weekdays.filter(
-          (d): d is number => typeof d === "number" && Number.isInteger(d) && d >= 0 && d <= 6,
-        )
-      : [],
+    recurrenceMode,
+    weekdays,
     dateKey: typeof item.dateKey === "string" ? item.dateKey : "",
+    durationWeeks,
+    untilDate,
     startTime: typeof item.startTime === "string" ? item.startTime : "",
     endTime: typeof item.endTime === "string" ? item.endTime : "",
     modality: isValidModality(item.modality) ? item.modality : "presencial",
     allowOverlap: Boolean(item.allowOverlap),
-    bufferBeforeMinutes:
-      typeof item.bufferBeforeMinutes === "number" && Number.isFinite(item.bufferBeforeMinutes)
-        ? Math.max(0, Math.min(180, item.bufferBeforeMinutes))
-        : 0,
-    bufferAfterMinutes:
-      typeof item.bufferAfterMinutes === "number" && Number.isFinite(item.bufferAfterMinutes)
-        ? Math.max(0, Math.min(180, item.bufferAfterMinutes))
-        : 0,
+    bufferBeforeMinutes: clampMinutes(item.bufferBeforeMinutes),
+    bufferAfterMinutes: clampMinutes(item.bufferAfterMinutes),
+    hasFlexibleDays,
+    dayOverrides,
   };
 }
 
@@ -472,8 +583,11 @@ export function loadOnboardingDraft(): OnboardingDraftSnapshot | null {
     if (typeof window === "undefined") return null;
     const raw = window.sessionStorage.getItem(ONBOARDING_DRAFT_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<OnboardingDraftSnapshot> | null;
-    if (!parsed || parsed.version !== 1 || !parsed.wellbeing) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || (parsed.version !== 1 && parsed.version !== 2) || !parsed.wellbeing) {
+      return null;
+    }
+    const isLegacyV1 = parsed.version === 1;
     const fallback = initialWellbeing(null);
     const wb = parsed.wellbeing as Partial<WellbeingDraft>;
     const wellbeing: WellbeingDraft = {
@@ -496,11 +610,11 @@ export function loadOnboardingDraft(): OnboardingDraftSnapshot | null {
     const stepIndex = Math.max(0, Math.min(STEPS.length - 1, rawStep));
     const commitments = Array.isArray(parsed.commitments)
       ? parsed.commitments
-          .map(sanitizeCommitment)
+          .map((entry) => sanitizeCommitment(entry, isLegacyV1))
           .filter((item): item is CommitmentDraft => item !== null)
       : [];
     return {
-      version: 1,
+      version: 2,
       stepIndex,
       consent: Boolean(parsed.consent),
       wellbeing,
@@ -518,7 +632,7 @@ export function saveOnboardingDraft(
   try {
     if (typeof window === "undefined") return;
     const payload: OnboardingDraftSnapshot = {
-      version: 1,
+      version: 2,
       stepIndex: snapshot.stepIndex,
       consent: snapshot.consent,
       wellbeing: snapshot.wellbeing,
@@ -572,21 +686,56 @@ export type CommitmentField =
   | "label"
   | "weekdays"
   | "dateKey"
+  | "untilDate"
   | "startTime"
   | "endTime"
   | "bufferBeforeMinutes"
-  | "bufferAfterMinutes";
+  | "bufferAfterMinutes"
+  | "dayOverrides";
 
-export function validateCommitment(draft: CommitmentDraft): FieldErrors<CommitmentField> {
+export function resolveDayEntry(
+  draft: CommitmentDraft,
+  weekdayIndex: number,
+): CommitmentDayOverride {
+  const code = weekdayCodeFromIndex(weekdayIndex);
+  const override =
+    draft.hasFlexibleDays && code ? draft.dayOverrides?.[code] : undefined;
+  const modality = override?.modality ?? draft.modality;
+  return {
+    startTime: override?.startTime ?? draft.startTime,
+    endTime: override?.endTime ?? draft.endTime,
+    modality,
+    commuteBeforeMinutes:
+      modality === "remoto"
+        ? 0
+        : (override?.commuteBeforeMinutes ?? draft.bufferBeforeMinutes),
+    commuteAfterMinutes:
+      modality === "remoto"
+        ? 0
+        : (override?.commuteAfterMinutes ?? draft.bufferAfterMinutes),
+  };
+}
+
+export function validateCommitment(
+  draft: CommitmentDraft,
+  options: { minDateKey?: string } = {},
+): FieldErrors<CommitmentField> {
   const errors: FieldErrors<CommitmentField> = {};
   const label = draft.label.trim();
   if (!label) errors.label = "Dê um nome ao compromisso.";
   else if (label.length > 200) errors.label = "Use no máximo 200 caracteres.";
-  if (draft.frequency === "weekly" && draft.weekdays.length === 0) {
+  if (draft.recurrenceMode === "weekly" && draft.weekdays.length === 0) {
     errors.weekdays = "Selecione pelo menos um dia.";
   }
-  if (draft.frequency === "once" && !draft.dateKey) {
+  if (draft.recurrenceMode === "once" && !draft.dateKey) {
     errors.dateKey = "Escolha a data do compromisso.";
+  }
+  if (draft.recurrenceMode === "weekly" && draft.untilDate !== null) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.untilDate)) {
+      errors.untilDate = "Escolha uma data final válida.";
+    } else if (options.minDateKey && draft.untilDate < options.minDateKey) {
+      errors.untilDate = "A data final precisa ser igual ou posterior à data inicial.";
+    }
   }
   if (!draft.startTime) errors.startTime = "Informe o horário de início.";
   if (!draft.endTime) errors.endTime = "Informe o horário de término.";
@@ -607,6 +756,34 @@ export function validateCommitment(draft: CommitmentDraft): FieldErrors<Commitme
   ) {
     errors.bufferAfterMinutes = "Informe entre 0 e 180 minutos.";
   }
+
+  if (draft.recurrenceMode === "weekly" && draft.hasFlexibleDays && draft.weekdays.length >= 2) {
+    const sorted = [...draft.weekdays].sort((a, b) => a - b);
+    for (const weekday of sorted) {
+      const dayLabel = WEEKDAYS[weekday]?.short ?? "";
+      const entry = resolveDayEntry(draft, weekday);
+      if (!entry.startTime || !entry.endTime) {
+        errors.dayOverrides = `${dayLabel}: informe o horário de início e término.`;
+        break;
+      }
+      if (entry.endTime <= entry.startTime) {
+        errors.dayOverrides = `${dayLabel}: o término precisa ser depois do início.`;
+        break;
+      }
+      if (
+        Number.isNaN(entry.commuteBeforeMinutes) ||
+        entry.commuteBeforeMinutes < 0 ||
+        entry.commuteBeforeMinutes > 180 ||
+        Number.isNaN(entry.commuteAfterMinutes) ||
+        entry.commuteAfterMinutes < 0 ||
+        entry.commuteAfterMinutes > 180
+      ) {
+        errors.dayOverrides = `${dayLabel}: deslocamento deve estar entre 0 e 180 minutos.`;
+        break;
+      }
+    }
+  }
+
   return errors;
 }
 
@@ -645,96 +822,71 @@ export function toPreferencesUpdate(
   };
 }
 
-/** Chave estável de uma ocorrência (compromisso + dia da semana ou data específica). */
-export const occurrenceKey = (commitmentId: string, slot: string | number) =>
-  `${commitmentId}|${slot}`;
-
-export interface Occurrence {
-  key: string;
-  commitmentId: string;
-  slotLabel: string;
-  payload: ScheduleItemCreate;
-}
-
-/** Retorna todas as chaves de ocorrência previstas para um compromisso. */
-export function commitmentOccurrenceKeys(commitment: CommitmentDraft): string[] {
-  if (commitment.frequency === "once") {
-    return commitment.dateKey ? [occurrenceKey(commitment.id, commitment.dateKey)] : [];
-  }
-  return [...commitment.weekdays]
-    .sort((a, b) => a - b)
-    .map((weekday) => occurrenceKey(commitment.id, weekday));
-}
-
 /**
- * Expande cada compromisso nos dias selecionados (semanal na semana atual ou
- * data única escolhida), já com offset explícito exigido pela API.
+ * Constrói uma regra recorrente (`POST /schedule/rules`) a partir de um rascunho semanal,
+ * respeitando overrides individuais por dia (horário, modalidade e deslocamento).
  */
-export function expandOccurrences(
-  commitments: CommitmentDraft[],
-  timezone: string,
-  now: Date = new Date(),
-): Occurrence[] {
-  const todayKey = toDateKey(now, timezone);
-  const weekKeys = getWeekKeys(todayKey);
-  const occurrences: Occurrence[] = [];
-  for (const commitment of commitments) {
-    if (commitment.frequency === "once") {
-      if (!commitment.dateKey) continue;
-      const header = formatDayHeader(commitment.dateKey);
-      occurrences.push({
-        key: occurrenceKey(commitment.id, commitment.dateKey),
-        commitmentId: commitment.id,
-        slotLabel: `${header.weekdayShort} ${header.dayMonth}`,
-        payload: {
-          label: commitment.label.trim(),
-          kind: commitment.kind,
-          fixed: true,
-          modality: commitment.modality,
-          allow_overlap: commitment.allowOverlap,
-          buffer_before_minutes:
-            commitment.modality === "remoto" ? 0 : commitment.bufferBeforeMinutes,
-          buffer_after_minutes:
-            commitment.modality === "remoto" ? 0 : commitment.bufferAfterMinutes,
-          start: buildZonedIso(commitment.dateKey, commitment.startTime, timezone),
-          end: buildZonedIso(commitment.dateKey, commitment.endTime, timezone),
-        },
-      });
-      continue;
-    }
+export function buildScheduleRuleFromDraft(
+  draft: CommitmentDraft,
+  referenceDateKey: string,
+): ScheduleRuleCreate {
+  const sortedDays = Array.from(new Set(draft.weekdays)).sort((a, b) => a - b);
+  const day_entries: RecurrenceDayEntry[] = [];
 
-    for (const weekday of [...commitment.weekdays].sort((a, b) => a - b)) {
-      const baseDateKey = weekKeys[weekday];
-      if (!baseDateKey) continue;
-      // Se o dia da semana já passou nesta semana (ex.: hoje é domingo), projeta
-      // automaticamente para a próxima ocorrência nos próximos 7 dias.
-      const dateKey =
-        baseDateKey < todayKey ? addDaysToKey(baseDateKey, 7) : baseDateKey;
-      occurrences.push({
-        key: occurrenceKey(commitment.id, weekday),
-        commitmentId: commitment.id,
-        slotLabel: WEEKDAYS[weekday]?.short ?? "",
-        payload: {
-          label: commitment.label.trim(),
-          kind: commitment.kind,
-          fixed: true,
-          modality: commitment.modality,
-          allow_overlap: commitment.allowOverlap,
-          buffer_before_minutes:
-            commitment.modality === "remoto" ? 0 : commitment.bufferBeforeMinutes,
-          buffer_after_minutes:
-            commitment.modality === "remoto" ? 0 : commitment.bufferAfterMinutes,
-          start: buildZonedIso(dateKey, commitment.startTime, timezone),
-          end: buildZonedIso(dateKey, commitment.endTime, timezone),
-        },
-      });
-    }
+  for (const weekday of sortedDays) {
+    const code = weekdayCodeFromIndex(weekday);
+    if (!code) continue;
+    const resolved = resolveDayEntry(draft, weekday);
+    day_entries.push({
+      weekday: code,
+      start_time: toApiTime(resolved.startTime),
+      end_time: toApiTime(resolved.endTime),
+      modality: resolved.modality,
+      buffer_before_minutes:
+        resolved.modality === "remoto" ? 0 : resolved.commuteBeforeMinutes,
+      buffer_after_minutes:
+        resolved.modality === "remoto" ? 0 : resolved.commuteAfterMinutes,
+    });
   }
-  return occurrences;
+
+  let untilDate: string | null = null;
+  if (draft.untilDate) {
+    untilDate = draft.untilDate;
+  } else if (draft.durationWeeks !== null && draft.durationWeeks > 0) {
+    untilDate = addDaysToKey(referenceDateKey, draft.durationWeeks * 7 - 1);
+  }
+
+  return {
+    label: draft.label.trim(),
+    kind: draft.kind,
+    fixed: true,
+    allow_overlap: draft.allowOverlap,
+    start_date: referenceDateKey,
+    until_date: untilDate,
+    day_entries,
+  };
+}
+
+/** Constrói um compromisso pontual (`POST /schedule`) a partir de um rascunho de data única. */
+export function buildSingleItemFromDraft(
+  draft: CommitmentDraft,
+  timezone: string,
+): ScheduleItemCreate {
+  return {
+    label: draft.label.trim(),
+    kind: draft.kind,
+    fixed: true,
+    modality: draft.modality,
+    allow_overlap: draft.allowOverlap,
+    buffer_before_minutes: draft.modality === "remoto" ? 0 : draft.bufferBeforeMinutes,
+    buffer_after_minutes: draft.modality === "remoto" ? 0 : draft.bufferAfterMinutes,
+    start: buildZonedIso(draft.dateKey, draft.startTime, timezone),
+    end: buildZonedIso(draft.dateKey, draft.endTime, timezone),
+  };
 }
 
 export function formatCommitmentSchedule(commitment: CommitmentDraft): string {
-  if (commitment.frequency === "once") {
+  if (commitment.recurrenceMode === "once") {
     if (!commitment.dateKey) return "Data a definir";
     const header = formatDayHeader(commitment.dateKey);
     return `${header.weekdayShort} · ${header.dayMonth}`;
@@ -742,11 +894,79 @@ export function formatCommitmentSchedule(commitment: CommitmentDraft): string {
   return formatWeekdays(commitment.weekdays);
 }
 
+/**
+ * Resume dias, horários e modalidades de um compromisso agrupando dias idênticos.
+ * Ex.: "Seg, Qua · 08:00–17:00 · Sex · 08:00–12:00 (Remoto)".
+ */
+export function formatCommitmentSummary(draft: CommitmentDraft): string {
+  if (draft.recurrenceMode === "once") {
+    const dateLabel = formatCommitmentSchedule(draft);
+    const modSuffix =
+      draft.modality !== "presencial" ? ` (${MODALITY_LABELS[draft.modality]})` : "";
+    return `${dateLabel} · ${draft.startTime}–${draft.endTime}${modSuffix}`;
+  }
+
+  const sorted = Array.from(new Set(draft.weekdays)).sort((a, b) => a - b);
+  if (sorted.length === 0) {
+    return `${draft.startTime}–${draft.endTime}`;
+  }
+
+  interface SummaryGroup {
+    key: string;
+    weekdays: number[];
+    startTime: string;
+    endTime: string;
+    modality: ScheduleModality;
+  }
+
+  const groups: SummaryGroup[] = [];
+  for (const weekday of sorted) {
+    const entry = resolveDayEntry(draft, weekday);
+    const key = `${entry.startTime}|${entry.endTime}|${entry.modality}`;
+    const existing = groups.find((g) => g.key === key);
+    if (existing) {
+      existing.weekdays.push(weekday);
+    } else {
+      groups.push({
+        key,
+        weekdays: [weekday],
+        startTime: entry.startTime,
+        endTime: entry.endTime,
+        modality: entry.modality,
+      });
+    }
+  }
+
+  return groups
+    .map((group) => {
+      const daysLabel = formatWeekdays(group.weekdays);
+      const modSuffix =
+        group.modality !== "presencial" ? ` (${MODALITY_LABELS[group.modality]})` : "";
+      return `${daysLabel} · ${group.startTime}–${group.endTime}${modSuffix}`;
+    })
+    .join(" · ");
+}
+
+export function formatRecurrencePeriod(draft: CommitmentDraft): string {
+  if (draft.recurrenceMode === "once") return "Data única";
+  if (draft.untilDate) {
+    const header = formatDayHeader(draft.untilDate);
+    return `Até ${header.dayMonth}`;
+  }
+  if (draft.durationWeeks !== null && draft.durationWeeks > 0) {
+    return draft.durationWeeks === 16 ? "Semestre (16 sem.)" : `${draft.durationWeeks} semanas`;
+  }
+  return "Toda semana";
+}
+
 export function formatWeekdays(weekdays: number[]): string {
-  const sorted = [...weekdays].sort((a, b) => a - b);
-  if (sorted.length === 5 && sorted.every((d, i) => d === i)) return "Seg a Sex";
+  const sorted = Array.from(new Set(weekdays)).sort((a, b) => a - b);
+  if (sorted.length === 5 && sorted.every((d, i) => d === i + 1)) return "Seg a Sex";
   if (sorted.length === 7) return "Todos os dias";
-  return sorted.map((d) => WEEKDAYS[d]?.short ?? "").join(", ");
+  return sorted
+    .map((d) => WEEKDAYS[d]?.short ?? "")
+    .filter(Boolean)
+    .join(", ");
 }
 
 export function formatMinutesLabel(minutes: number): string {
@@ -779,6 +999,11 @@ const FIELD_LABELS: Record<string, string> = {
   label: "Nome do compromisso",
   start: "Início",
   end: "Término",
+  start_time: "Início",
+  end_time: "Término",
+  start_date: "Data inicial",
+  until_date: "Data final",
+  day_entries: "Dias da semana",
   kind: "Tipo",
 };
 

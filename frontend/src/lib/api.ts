@@ -31,7 +31,12 @@ import type {
   ScheduleItemUpdate,
   ScheduleListQuery,
   ScheduleListResponse,
+  ScheduleMutationScope,
   ScheduleProposalResponse,
+  ScheduleRuleCreate,
+  ScheduleRuleListResponse,
+  ScheduleRuleResponse,
+  ScheduleRuleUpdate,
   SessionCreateRequest,
   SessionPreferences,
   SessionResponse,
@@ -293,15 +298,57 @@ export const api = {
     update: (
       itemId: string,
       body: ScheduleItemUpdate,
-      options?: { forceFixed?: boolean },
+      options?: { forceFixed?: boolean; scope?: ScheduleMutationScope },
     ) =>
       apiRequest<ScheduleItemResponse>(`/schedule/${enc(itemId)}`, {
         method: "PATCH",
         body,
+        query: {
+          force_fixed: options?.forceFixed ? "true" : undefined,
+          scope: options?.scope,
+        },
+      }),
+    remove: (
+      itemId: string,
+      options?: { forceFixed?: boolean; scope?: ScheduleMutationScope },
+    ) =>
+      apiRequest<void>(`/schedule/${enc(itemId)}`, {
+        method: "DELETE",
+        query: {
+          force_fixed: options?.forceFixed ? "true" : undefined,
+          scope: options?.scope,
+        },
+      }),
+    delete: (
+      itemId: string,
+      options?: { forceFixed?: boolean; scope?: ScheduleMutationScope },
+    ) =>
+      apiRequest<void>(`/schedule/${enc(itemId)}`, {
+        method: "DELETE",
+        query: {
+          force_fixed: options?.forceFixed ? "true" : undefined,
+          scope: options?.scope,
+        },
+      }),
+    listRules: (signal?: AbortSignal) =>
+      apiRequest<ScheduleRuleListResponse>("/schedule/rules", { signal }),
+    createRule: (body: ScheduleRuleCreate) =>
+      apiRequest<ScheduleRuleResponse>("/schedule/rules", {
+        method: "POST",
+        body,
+      }),
+    updateRule: (
+      ruleId: string,
+      body: ScheduleRuleUpdate,
+      options?: { forceFixed?: boolean },
+    ) =>
+      apiRequest<ScheduleRuleResponse>(`/schedule/rules/${enc(ruleId)}`, {
+        method: "PATCH",
+        body,
         query: options?.forceFixed ? { force_fixed: "true" } : undefined,
       }),
-    remove: (itemId: string, options?: { forceFixed?: boolean }) =>
-      apiRequest<void>(`/schedule/${enc(itemId)}`, {
+    deleteRule: (ruleId: string, options?: { forceFixed?: boolean }) =>
+      apiRequest<void>(`/schedule/rules/${enc(ruleId)}`, {
         method: "DELETE",
         query: options?.forceFixed ? { force_fixed: "true" } : undefined,
       }),

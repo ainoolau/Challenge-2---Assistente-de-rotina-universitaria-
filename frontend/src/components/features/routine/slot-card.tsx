@@ -139,6 +139,7 @@ export function ScheduleSlotCard({
 
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs opacity-85">
         <span>{KIND_LABELS[item.kind]}</span>
+        {item.is_recurring ? <span>· Semanal</span> : null}
         {item.modality && item.modality !== "presencial" ? (
           <span>· {MODALITY_LABELS[item.modality]}</span>
         ) : null}
