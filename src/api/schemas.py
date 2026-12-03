@@ -162,6 +162,41 @@ class SessionRevokeResponse(Contract):
     message: str
 
 
+class PairingCodeResponse(Contract):
+    code: str = Field(min_length=14, max_length=14)
+    expires_at: str
+    expires_in_seconds: int = Field(ge=1)
+    pair_path: str
+
+
+class SessionLinkRequest(Contract):
+    code: str = Field(min_length=4, max_length=64)
+    device_label: str | None = Field(default=None, max_length=80)
+
+
+class SessionDeviceInfo(Contract):
+    device_id: str
+    device_label: str
+    created_at: str
+    last_used_at: str
+    is_current: bool
+
+
+class SessionDevicesResponse(Contract):
+    devices: list[SessionDeviceInfo] = Field(default_factory=list)
+    total: int = Field(ge=0)
+
+
+class SessionLogoutResponse(Contract):
+    status: Literal["logged_out"] = "logged_out"
+    message: str
+
+
+class SessionRevokeOthersResponse(Contract):
+    revoked_count: int = Field(ge=0)
+    remaining_devices: int = Field(ge=0)
+
+
 class ScheduleItemCreate(Interval):
     label: str = Field(min_length=1, max_length=200)
     kind: ScheduleItemKind = "other"

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import uuid4
@@ -30,14 +31,28 @@ from .schemas import (
     SessionPreferences,
 )
 
+PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+PAIRING_CODE_LENGTH = 12
 
-def _now_iso() -> str:
-    return datetime.now(UTC).isoformat()
+
+def _now_iso(now: datetime | None = None) -> str:
+    current = (now or datetime.now(UTC)).astimezone(UTC)
+    return current.isoformat(timespec="microseconds")
 
 
 def hash_session_token(raw_token: str) -> str:
     """Deriva hash SHA-256 do token opaco de sessão (nunca persiste o token bruto)."""
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def normalize_pairing_code(raw_code: str) -> str:
+    """Remove hífens/espaços/símbolos e normaliza código curto de pareamento em maiúsculas."""
+    return re.sub(r"[^A-Z0-9]", "", raw_code.upper())
+
+
+def hash_pairing_code(normalized_code: str) -> str:
+    """Deriva hash SHA-256 do código normalizado (nunca persiste o código em claro)."""
+    return hashlib.sha256(normalized_code.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -222,7 +237,41 @@ class VezoStore:
 
                 CREATE INDEX IF NOT EXISTS idx_schedule_rule_exceptions_session_rule
                     ON schedule_rule_exceptions(session_id, rule_id);
+
+                CREATE TABLE IF NOT EXISTS session_tokens (
+                    token_hash TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                    device_label TEXT NOT NULL DEFAULT 'Dispositivo',
+                    created_at TEXT NOT NULL,
+                    last_used_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_session_tokens_session
+                    ON session_tokens(session_id);
+
+                CREATE TABLE IF NOT EXISTS pairing_codes (
+                    code_hash TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                    expires_at TEXT NOT NULL,
+                    used_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_pairing_codes_session
+                    ON pairing_codes(session_id);
                 """
+        )
+        # Backfill idempotente para bancos legados (Fase 6A — Multiplataforma).
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO session_tokens (
+                token_hash, session_id, device_label, created_at, last_used_at
+            )
+            SELECT token_hash, session_id, 'Dispositivo principal', created_at, updated_at
+            FROM sessions
+            WHERE token_hash IS NOT NULL
+              AND token_hash NOT LIKE 'revoked:%'
+            """
         )
         # Migração idempotente para bancos SQLite existentes (TASK-F1-08).
         columns = {
@@ -335,17 +384,22 @@ class VezoStore:
             created_at=row["created_at"],
         )
 
-    # --- SESSÕES & PREFERÊNCIAS ---
+    # --- SESSÕES, DISPOSITIVOS & PREFERÊNCIAS ---
 
     def create_session(
-        self, payload: SessionCreateRequest | None = None
+        self,
+        payload: SessionCreateRequest | None = None,
+        *,
+        device_label: str = "Dispositivo principal",
+        now: datetime | None = None,
     ) -> tuple[SessionRecord, str]:
         req = payload or SessionCreateRequest(consent_accepted=True)
         session_id = f"sess-{uuid4().hex}"
         raw_token = secrets.token_urlsafe(32)
         token_hash = hash_session_token(raw_token)
-        now = _now_iso()
-        consent_ts = now if req.consent_accepted else None
+        now_iso = _now_iso(now)
+        consent_ts = now_iso if req.consent_accepted else None
+        clean_label = (device_label or "").strip()[:80] or "Dispositivo principal"
 
         with self._connect() as conn:
             conn.execute(
@@ -368,9 +422,17 @@ class VezoStore:
                     req.min_block_minutes,
                     int(req.consent_accepted),
                     consent_ts,
-                    now,
-                    now,
+                    now_iso,
+                    now_iso,
                 ),
+            )
+            conn.execute(
+                """
+                INSERT INTO session_tokens (
+                    token_hash, session_id, device_label, created_at, last_used_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (token_hash, session_id, clean_label, now_iso, now_iso),
             )
             row = conn.execute(
                 "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
@@ -384,9 +446,212 @@ class VezoStore:
         token_hash = hash_session_token(raw_token)
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT * FROM sessions WHERE token_hash = ?", (token_hash,)
+                """
+                SELECT s.*
+                FROM sessions s
+                JOIN session_tokens t ON t.session_id = s.session_id
+                WHERE t.token_hash = ?
+                """,
+                (token_hash,),
             ).fetchone()
         return self._row_to_session(row) if row else None
+
+    def touch_session_token_if_stale(
+        self,
+        token_hash: str,
+        *,
+        min_interval_seconds: int = 300,
+        now: datetime | None = None,
+    ) -> bool:
+        """Atualiza `last_used_at` somente se obsoleto, evitando fsync em cada GET."""
+        if not token_hash:
+            return False
+        current = (now or datetime.now(UTC)).astimezone(UTC)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT last_used_at FROM session_tokens WHERE token_hash = ?",
+                (token_hash,),
+            ).fetchone()
+            if row is None:
+                return False
+            try:
+                last_used = datetime.fromisoformat(row["last_used_at"]).astimezone(UTC)
+            except ValueError:
+                last_used = datetime.fromtimestamp(0, UTC)
+            if (current - last_used).total_seconds() < min_interval_seconds:
+                return False
+            conn.execute(
+                "UPDATE session_tokens SET last_used_at = ? WHERE token_hash = ?",
+                (_now_iso(current), token_hash),
+            )
+        return True
+
+    def create_pairing_code(
+        self,
+        session_id: str,
+        *,
+        ttl_seconds: int = 300,
+        now: datetime | None = None,
+    ) -> tuple[str, str]:
+        """Gera código curto único `XXXX-XXXX-XXXX` com TTL e invalida códigos anteriores."""
+        current = (now or datetime.now(UTC)).astimezone(UTC)
+        now_iso = _now_iso(current)
+        expires_iso = _now_iso(current + timedelta(seconds=ttl_seconds))
+        raw_chars = "".join(
+            secrets.choice(PAIRING_ALPHABET) for _ in range(PAIRING_CODE_LENGTH)
+        )
+        formatted = f"{raw_chars[0:4]}-{raw_chars[4:8]}-{raw_chars[8:12]}"
+        code_hash = hash_pairing_code(raw_chars)
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                DELETE FROM pairing_codes
+                WHERE expires_at <= ? OR used_at IS NOT NULL OR session_id = ?
+                """,
+                (now_iso, session_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO pairing_codes (
+                    code_hash, session_id, expires_at, used_at, created_at
+                ) VALUES (?, ?, ?, NULL, ?)
+                """,
+                (code_hash, session_id, expires_iso, now_iso),
+            )
+        return formatted, expires_iso
+
+    def redeem_pairing_code(
+        self,
+        raw_code: str,
+        *,
+        device_label: str = "Dispositivo conectado",
+        now: datetime | None = None,
+    ) -> tuple[SessionRecord, str] | None:
+        """Consome código atomicamente e emite token exclusivo para o novo dispositivo."""
+        normalized = normalize_pairing_code(raw_code)
+        if len(normalized) != PAIRING_CODE_LENGTH:
+            return None
+        code_hash = hash_pairing_code(normalized)
+        current = (now or datetime.now(UTC)).astimezone(UTC)
+        now_iso = _now_iso(current)
+        clean_label = (device_label or "").strip()[:80] or "Dispositivo conectado"
+
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE pairing_codes
+                SET used_at = ?
+                WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?
+                """,
+                (now_iso, code_hash, now_iso),
+            )
+            if cur.rowcount != 1:
+                return None
+
+            code_row = conn.execute(
+                "SELECT session_id FROM pairing_codes WHERE code_hash = ?",
+                (code_hash,),
+            ).fetchone()
+            if code_row is None:
+                return None
+
+            sess_row = conn.execute(
+                "SELECT * FROM sessions WHERE session_id = ?",
+                (code_row["session_id"],),
+            ).fetchone()
+            if sess_row is None or not bool(sess_row["consent_accepted"]):
+                return None
+
+            raw_token = secrets.token_urlsafe(32)
+            token_hash = hash_session_token(raw_token)
+            conn.execute(
+                """
+                INSERT INTO session_tokens (
+                    token_hash, session_id, device_label, created_at, last_used_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (token_hash, sess_row["session_id"], clean_label, now_iso, now_iso),
+            )
+        return self._row_to_session(sess_row), raw_token
+
+    def list_session_devices(
+        self,
+        session_id: str,
+        *,
+        current_token_hash: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Lista dispositivos ativos expondo apenas prefixo de 12 chars do hash (sem segredos)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT token_hash, device_label, created_at, last_used_at
+                FROM session_tokens
+                WHERE session_id = ?
+                ORDER BY created_at ASC, token_hash ASC
+                """,
+                (session_id,),
+            ).fetchall()
+        devices: list[dict[str, Any]] = []
+        for row in rows:
+            th = str(row["token_hash"])
+            is_current = current_token_hash is not None and secrets.compare_digest(
+                th, current_token_hash
+            )
+            devices.append(
+                {
+                    "device_id": th[:12],
+                    "device_label": row["device_label"],
+                    "created_at": row["created_at"],
+                    "last_used_at": row["last_used_at"],
+                    "is_current": is_current,
+                }
+            )
+        return devices
+
+    def revoke_single_token(self, session_id: str, raw_token: str) -> bool:
+        """Desconecta apenas o dispositivo atual sem apagar a sessão nem outros dispositivos."""
+        if not raw_token:
+            return False
+        token_hash = hash_session_token(raw_token)
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM session_tokens WHERE session_id = ? AND token_hash = ?",
+                (session_id, token_hash),
+            )
+            if cur.rowcount == 0:
+                return False
+            # Evita ressurreição do token revogado em futuro backfill idempotente.
+            conn.execute(
+                """
+                UPDATE sessions
+                SET token_hash = ?
+                WHERE session_id = ? AND token_hash = ?
+                """,
+                (f"revoked:{uuid4().hex}", session_id, token_hash),
+            )
+        return True
+
+    def revoke_other_tokens(self, session_id: str, raw_token: str) -> int:
+        """Desconecta todos os outros dispositivos da sessão, mantendo apenas o atual."""
+        if not raw_token:
+            return 0
+        token_hash = hash_session_token(raw_token)
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM session_tokens WHERE session_id = ? AND token_hash != ?",
+                (session_id, token_hash),
+            )
+            # Mantém sessions.token_hash apontando para o token sobrevivente (sem ressurreição).
+            conn.execute(
+                """
+                UPDATE sessions
+                SET token_hash = ?
+                WHERE session_id = ? AND token_hash != ?
+                """,
+                (token_hash, session_id, token_hash),
+            )
+        return int(cur.rowcount)
 
     def get_session_by_id(self, session_id: str) -> SessionRecord | None:
         with self._connect() as conn:

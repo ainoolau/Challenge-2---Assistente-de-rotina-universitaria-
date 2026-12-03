@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import os
 import tempfile
+import threading
+import time as time_mod
 import urllib.request
+from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, time, timedelta
@@ -53,6 +57,7 @@ from src.core.schemas import (
 from .dependencies import (
     SESSION_COOKIE_NAME,
     AuthenticatedSessionDep,
+    CurrentTokenDep,
     DefaultOrchestratorManager,
     OrchestratorProvider,
     ServiceUnavailableError,
@@ -86,6 +91,7 @@ from .schemas import (
     DocumentUploadResponse,
     HealthResponse,
     OptimizeScheduleRequest,
+    PairingCodeResponse,
     PreferencesUpdateRequest,
     ProposalActionResponse,
     ReallocateScheduleRequest,
@@ -105,20 +111,101 @@ from .schemas import (
     ScheduleRuleResponse,
     ScheduleRuleUpdate,
     SessionCreateRequest,
+    SessionDeviceInfo,
+    SessionDevicesResponse,
+    SessionLinkRequest,
+    SessionLogoutResponse,
     SessionPreferences,
     SessionResponse,
+    SessionRevokeOthersResponse,
     SessionRevokeResponse,
 )
 from .storage import (
     ProposalStateError,
     VersionConflictError,
     VezoStore,
+    hash_session_token,
 )
 
 ICS_MAX_HORIZON_DAYS = 366
 SCHEDULE_MAX_HORIZON_DAYS = 62
 PLANNING_MAX_HORIZON_DAYS = 14
 DEFAULT_SESSION_COOKIE_MAX_AGE = 30 * 24 * 60 * 60  # 30 dias
+PAIRING_CODE_TTL_SECONDS = 300
+PAIRING_GENERATE_LIMIT = 5
+PAIRING_GENERATE_WINDOW_SECONDS = 300
+PAIRING_LINK_IP_LIMIT = 10
+PAIRING_LINK_GLOBAL_LIMIT = 60
+PAIRING_LINK_WINDOW_SECONDS = 300
+
+
+def _extract_client_ip(request: Request) -> str:
+    """Extrai IP real atrás de proxy reverso (Vercel + Azure Ingress)."""
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff:
+        for raw_part in xff.split(","):
+            candidate = raw_part.strip()
+            if not candidate:
+                continue
+            try:
+                return str(ipaddress.ip_address(candidate))
+            except ValueError:
+                continue
+    x_real_ip = request.headers.get("x-real-ip", "").strip()
+    if x_real_ip:
+        try:
+            return str(ipaddress.ip_address(x_real_ip))
+        except ValueError:
+            pass
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+class _SlidingWindowRateLimiter:
+    """Rate limiter leve em memória (sliding window, thread-safe)."""
+
+    def __init__(self, now_fn: Callable[[], float] | None = None) -> None:
+        self._now_fn = now_fn or time_mod.monotonic
+        self._lock = threading.Lock()
+        self._buckets: dict[str, deque[float]] = {}
+
+    def check_many(self, checks: list[tuple[str, int, int]]) -> tuple[bool, int]:
+        """Valida e registra atomicamente múltiplos baldes `(key, limit, window_s)`."""
+        with self._lock:
+            now = self._now_fn()
+            if len(self._buckets) > 10_000:
+                stale_keys = [
+                    k
+                    for k, q in self._buckets.items()
+                    if not q or (now - q[-1]) > PAIRING_LINK_WINDOW_SECONDS * 2
+                ]
+                for k in stale_keys:
+                    del self._buckets[k]
+
+            resolved: list[tuple[str, deque[float], int, int]] = []
+            for key, limit, window in checks:
+                bucket = self._buckets.get(key)
+                if bucket is None:
+                    bucket = deque()
+                    self._buckets[key] = bucket
+                cutoff = now - window
+                while bucket and bucket[0] <= cutoff:
+                    bucket.popleft()
+                resolved.append((key, bucket, limit, window))
+
+            max_retry = 0
+            for _key, bucket, limit, window in resolved:
+                if len(bucket) >= limit:
+                    retry = max(1, math.ceil(bucket[0] + window - now))
+                    if retry > max_retry:
+                        max_retry = retry
+            if max_retry > 0:
+                return False, max_retry
+
+            for _key, bucket, _limit, _window in resolved:
+                bucket.append(now)
+            return True, 0
 
 
 def _cookie_settings() -> tuple[bool, int]:
@@ -463,6 +550,12 @@ def create_app(
     )
     app.state.store = store
     app.state.orchestrator_provider = provider
+    app.state.now_provider = clock
+    rate_limiter = _SlidingWindowRateLimiter(
+        now_fn=(lambda: clock().timestamp())
+        if now_provider is not None
+        else time_mod.monotonic
+    )
 
     origins = cors_origins
     if origins is None:
@@ -477,7 +570,7 @@ def create_app(
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["Content-Disposition"],
+        expose_headers=["Content-Disposition", "Retry-After"],
     )
     app.add_middleware(_NoStoreAuthenticatedMiddleware)
 
@@ -527,7 +620,7 @@ def create_app(
                     "O consentimento explícito (LGPD) é obrigatório para iniciar uma sessão."
                 ),
             )
-        session, raw_token = store_dep.create_session(payload)
+        session, raw_token = store_dep.create_session(payload, now=clock())
         _set_session_cookie(response, raw_token)
         return SessionResponse(
             session_id=session.session_id,
@@ -535,6 +628,161 @@ def create_app(
             schedule_version=session.schedule_version,
             preferences=session.preferences,
             created_at=session.created_at,
+        )
+
+    @app.post(
+        "/sessions/pairing-code",
+        response_model=PairingCodeResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["sessions"],
+    )
+    def create_pairing_code(
+        session: SessionDep,
+        store_dep: StoreDep,
+    ) -> PairingCodeResponse:
+        """Gera código curto único (`XXXX-XXXX-XXXX`, 5 min) para conectar outro dispositivo."""
+        allowed, retry_after = rate_limiter.check_many(
+            [
+                (
+                    f"pair_gen:{session.session_id}",
+                    PAIRING_GENERATE_LIMIT,
+                    PAIRING_GENERATE_WINDOW_SECONDS,
+                )
+            ]
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    "Muitos códigos gerados em sequência. "
+                    "Aguarde alguns instantes e tente novamente."
+                ),
+                headers={"Retry-After": str(retry_after)},
+            )
+        code, expires_at = store_dep.create_pairing_code(
+            session.session_id,
+            ttl_seconds=PAIRING_CODE_TTL_SECONDS,
+            now=clock(),
+        )
+        return PairingCodeResponse(
+            code=code,
+            expires_at=expires_at,
+            expires_in_seconds=PAIRING_CODE_TTL_SECONDS,
+            pair_path=f"/conectar#code={code}",
+        )
+
+    @app.post(
+        "/sessions/link",
+        response_model=SessionResponse,
+        tags=["sessions"],
+    )
+    def link_session_device(
+        request: Request,
+        response: Response,
+        payload: SessionLinkRequest,
+        store_dep: StoreDep,
+    ) -> SessionResponse:
+        """Pareia um novo dispositivo usando código curto de uso único e emite cookie HttpOnly."""
+        client_ip = _extract_client_ip(request)
+        allowed, retry_after = rate_limiter.check_many(
+            [
+                (
+                    f"pair_link_ip:{client_ip}",
+                    PAIRING_LINK_IP_LIMIT,
+                    PAIRING_LINK_WINDOW_SECONDS,
+                ),
+                (
+                    "pair_link_global",
+                    PAIRING_LINK_GLOBAL_LIMIT,
+                    PAIRING_LINK_WINDOW_SECONDS,
+                ),
+            ]
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    "Muitas tentativas de conexão. "
+                    "Aguarde alguns instantes e tente novamente."
+                ),
+                headers={"Retry-After": str(retry_after)},
+            )
+        linked = store_dep.redeem_pairing_code(
+            payload.code,
+            device_label=payload.device_label or "Dispositivo conectado",
+            now=clock(),
+        )
+        if linked is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Código inválido ou expirado.",
+            )
+        session, raw_token = linked
+        _set_session_cookie(response, raw_token)
+        return SessionResponse(
+            session_id=session.session_id,
+            session_token=None,
+            schedule_version=session.schedule_version,
+            preferences=session.preferences,
+            created_at=session.created_at,
+        )
+
+    @app.get(
+        "/sessions/devices",
+        response_model=SessionDevicesResponse,
+        tags=["sessions"],
+    )
+    def list_session_devices(
+        session: SessionDep,
+        raw_token: CurrentTokenDep,
+        store_dep: StoreDep,
+    ) -> SessionDevicesResponse:
+        """Lista os dispositivos conectados à sessão atual (sem expor tokens ou hashes completos)."""
+        raw_devices = store_dep.list_session_devices(
+            session.session_id,
+            current_token_hash=hash_session_token(raw_token),
+        )
+        devices = [SessionDeviceInfo(**item) for item in raw_devices]
+        return SessionDevicesResponse(devices=devices, total=len(devices))
+
+    @app.delete(
+        "/sessions/devices/others",
+        response_model=SessionRevokeOthersResponse,
+        tags=["sessions"],
+    )
+    def revoke_other_devices(
+        session: SessionDep,
+        raw_token: CurrentTokenDep,
+        store_dep: StoreDep,
+    ) -> SessionRevokeOthersResponse:
+        """Desconecta todos os outros dispositivos mantendo apenas o aparelho atual."""
+        revoked = store_dep.revoke_other_tokens(session.session_id, raw_token)
+        remaining = len(store_dep.list_session_devices(session.session_id))
+        return SessionRevokeOthersResponse(
+            revoked_count=revoked,
+            remaining_devices=remaining,
+        )
+
+    @app.post(
+        "/sessions/logout",
+        response_model=SessionLogoutResponse,
+        tags=["sessions"],
+    )
+    def logout_current_device(
+        response: Response,
+        session: AuthenticatedSessionDep,
+        raw_token: CurrentTokenDep,
+        store_dep: StoreDep,
+    ) -> SessionLogoutResponse:
+        """Desconecta apenas este dispositivo, preservando a rotina nos demais aparelhos."""
+        store_dep.revoke_single_token(session.session_id, raw_token)
+        _clear_session_cookie(response)
+        return SessionLogoutResponse(
+            status="logged_out",
+            message=(
+                "Dispositivo desconectado. Sua rotina permanece preservada "
+                "nos demais dispositivos conectados."
+            ),
         )
 
     @app.get("/sessions/me", response_model=SessionResponse, tags=["sessions"])
