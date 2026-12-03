@@ -1,6 +1,15 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, Check, Info, Loader2, ShieldAlert } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Info,
+  Loader2,
+  QrCode,
+  ShieldAlert,
+} from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
@@ -410,6 +419,22 @@ function OnboardingWizard({
             ? "Revise suas preferências e adicione novos compromissos fixos."
             : "Sua rotina, no seu ritmo. Leva cerca de 2 minutos."}
         </p>
+        {!hadSessionAtStart && stepIndex === 0 ? (
+          <div className="pt-2">
+            <Link
+              href="/conectar"
+              className="inline-flex min-h-11 items-center gap-2 rounded-lg border bg-card px-3.5 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+            >
+              <QrCode aria-hidden className="size-4 shrink-0 text-primary" />
+              <span>
+                Já tem uma rotina em outro dispositivo?{" "}
+                <span className="font-medium text-foreground underline underline-offset-4">
+                  Conectar agora
+                </span>
+              </span>
+            </Link>
+          </div>
+        ) : null}
       </header>
 
       <nav aria-label="Etapas do onboarding">

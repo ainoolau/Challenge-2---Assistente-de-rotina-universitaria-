@@ -20,6 +20,7 @@ import type {
   DocumentUploadResponse,
   HealthResponse,
   OptimizeScheduleRequest,
+  PairingCodeResponse,
   PreferencesUpdateRequest,
   ProposalActionResponse,
   ReallocateScheduleRequest,
@@ -38,8 +39,12 @@ import type {
   ScheduleRuleResponse,
   ScheduleRuleUpdate,
   SessionCreateRequest,
+  SessionDevicesResponse,
+  SessionLinkRequest,
+  SessionLogoutResponse,
   SessionPreferences,
   SessionResponse,
+  SessionRevokeOthersResponse,
   SessionRevokeResponse,
   StudyGoal,
   ValidationErrorItem,
@@ -148,6 +153,15 @@ async function toApiError(response: Response): Promise<ApiError> {
       kind,
       fieldErrors[0]?.message ?? DEFAULT_MESSAGES[kind],
       fieldErrors,
+    );
+  }
+  if (response.status === 429) {
+    return new ApiError(
+      response.status,
+      kind,
+      typeof detail === "string" && detail
+        ? detail
+        : "Muitas tentativas em sequência. Aguarde alguns instantes e tente novamente.",
     );
   }
   // 409/404/400 trazem mensagens de domínio já em português, seguras para exibir.
@@ -276,6 +290,18 @@ export const api = {
       apiRequest<SessionResponse>("/sessions/me", { signal }),
     revoke: () =>
       apiRequest<SessionRevokeResponse>("/sessions/me", { method: "DELETE" }),
+    createPairingCode: () =>
+      apiRequest<PairingCodeResponse>("/sessions/pairing-code", { method: "POST" }),
+    link: (body: SessionLinkRequest) =>
+      apiRequest<SessionResponse>("/sessions/link", { method: "POST", body }),
+    listDevices: (signal?: AbortSignal) =>
+      apiRequest<SessionDevicesResponse>("/sessions/devices", { signal }),
+    revokeOtherDevices: () =>
+      apiRequest<SessionRevokeOthersResponse>("/sessions/devices/others", {
+        method: "DELETE",
+      }),
+    logout: () =>
+      apiRequest<SessionLogoutResponse>("/sessions/logout", { method: "POST" }),
   },
 
   preferences: {

@@ -4,17 +4,22 @@ import {
   AlertTriangle,
   Check,
   ChevronDown,
+  Laptop,
   Loader2,
+  LogOut,
   Monitor,
   Moon,
+  QrCode,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Sun,
   Trash2,
+  Unlink,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
   describeFieldErrors,
@@ -47,7 +52,13 @@ import {
 } from "@/components/ui/dialog";
 import { ApiError, api, isApiError } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import type { ScheduleItemResponse, SessionPreferences } from "@/types/api";
+import type {
+  ScheduleItemResponse,
+  SessionDevicesResponse,
+  SessionPreferences,
+} from "@/types/api";
+
+import { DevicePairingDialog } from "./device-pairing-dialog";
 
 const THEME_OPTIONS: ReadonlyArray<{
   value: ThemeMode;
@@ -82,7 +93,7 @@ function itemOverlapsSleep(
   return startMin < sEnd || endMin > sStart;
 }
 
-function formatConsentDate(iso: string | null): string | null {
+function formatDateTime(iso: string | null): string | null {
   if (!iso) return null;
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return null;
@@ -94,6 +105,10 @@ function formatConsentDate(iso: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+function isMobileLabel(label: string): boolean {
+  return /(celular|iphone|android|mobile|tablet|ipad)/i.test(label);
 }
 
 export function SettingsView() {
@@ -130,7 +145,7 @@ export function SettingsView() {
 }
 
 function AuthenticatedSettings({ preferences }: { preferences: SessionPreferences }) {
-  const { setPreferences, revokeSession, refresh } = useSession();
+  const { setPreferences, logoutSession, revokeSession, refresh } = useSession();
   const { theme, setTheme } = useTheme();
   const router = useRouter();
 
@@ -142,10 +157,72 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
   const [sleepCollisions, setSleepCollisions] = useState<string[]>([]);
 
+  // Dispositivos conectados e pareamento multiplataforma
+  const [devicesData, setDevicesData] = useState<SessionDevicesResponse | null>(null);
+  const [devicesLoading, setDevicesLoading] = useState(true);
+  const [devicesError, setDevicesError] = useState<string | null>(null);
+  const [devicesNotice, setDevicesNotice] = useState<string | null>(null);
+  const [pairingOpen, setPairingOpen] = useState(false);
+  const [revokingOthers, setRevokingOthers] = useState(false);
+
+  // Modal de logout apenas deste dispositivo
+  const [logoutOpen, setLogoutOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
+
   // Modal de revogação LGPD + exclusão completa dos dados
   const [revokeOpen, setRevokeOpen] = useState(false);
   const [revoking, setRevoking] = useState(false);
   const [revokeError, setRevokeError] = useState<string | null>(null);
+
+  const reloadDevices = useCallback(async () => {
+    setDevicesLoading(true);
+    setDevicesError(null);
+    try {
+      const res = await api.sessions.listDevices();
+      setDevicesData(res);
+    } catch (error) {
+      if (isApiError(error) && (error.kind === "unauthorized" || error.kind === "forbidden")) {
+        void refresh();
+        return;
+      }
+      setDevicesError(
+        isApiError(error)
+          ? error.message
+          : "Não foi possível carregar os dispositivos conectados.",
+      );
+    } finally {
+      setDevicesLoading(false);
+    }
+  }, [refresh]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api.sessions
+      .listDevices(controller.signal)
+      .then((res) => {
+        setDevicesData(res);
+        setDevicesError(null);
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        if (isApiError(error) && (error.kind === "unauthorized" || error.kind === "forbidden")) {
+          void refresh();
+          return;
+        }
+        setDevicesError(
+          isApiError(error)
+            ? error.message
+            : "Não foi possível carregar os dispositivos conectados.",
+        );
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setDevicesLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, [refresh]);
 
   const initialDraft = useMemo(() => initialWellbeing(preferences), [preferences]);
   const isDirty =
@@ -206,6 +283,50 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
     }
   }
 
+  async function handleRevokeOtherDevices() {
+    setRevokingOthers(true);
+    setDevicesError(null);
+    setDevicesNotice(null);
+    try {
+      const result = await api.sessions.revokeOtherDevices();
+      const message =
+        result.revoked_count === 1
+          ? "1 outro dispositivo foi desconectado."
+          : `${result.revoked_count} outros dispositivos foram desconectados.`;
+      setDevicesNotice(message);
+      await reloadDevices();
+    } catch (error) {
+      if (isApiError(error) && (error.kind === "unauthorized" || error.kind === "forbidden")) {
+        void refresh();
+        return;
+      }
+      setDevicesError(
+        isApiError(error)
+          ? error.message
+          : "Não foi possível desconectar os outros dispositivos agora.",
+      );
+    } finally {
+      setRevokingOthers(false);
+    }
+  }
+
+  async function handleLogoutCurrentDevice() {
+    setLoggingOut(true);
+    setLogoutError(null);
+    try {
+      await logoutSession();
+      setLogoutOpen(false);
+      router.replace("/onboarding");
+    } catch (error) {
+      setLogoutError(
+        isApiError(error)
+          ? error.message
+          : "Não foi possível sair deste dispositivo agora. Tente novamente.",
+      );
+      setLoggingOut(false);
+    }
+  }
+
   async function handleRevokeConsent() {
     setRevoking(true);
     setRevokeError(null);
@@ -223,7 +344,8 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
     }
   }
 
-  const consentDate = formatConsentDate(preferences.consent_timestamp);
+  const consentDate = formatDateTime(preferences.consent_timestamp);
+  const devicesTotal = devicesData?.total ?? 0;
 
   return (
     <div className="flex flex-col gap-6">
@@ -383,8 +505,131 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
         <CardContent className="flex flex-col gap-4">
           <p className="text-sm text-muted-foreground">
             Sua rotina fica salva automaticamente neste navegador por até 30 dias, sem conta nem
-            senha. Se abrir em outro dispositivo ou aba anônima, será iniciada uma nova sessão.
+            senha. Você pode conectá-la em outros dispositivos usando um código temporário.
           </p>
+
+          {/* Dispositivos conectados e acesso multiplataforma */}
+          <section
+            aria-labelledby="devices-heading"
+            className="flex flex-col gap-3 rounded-xl border bg-muted/20 p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-col gap-0.5">
+                <h2 id="devices-heading" className="text-sm font-medium text-foreground">
+                  Dispositivos conectados
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  {devicesLoading && !devicesData
+                    ? "Verificando dispositivos…"
+                    : devicesTotal === 1
+                      ? "1 dispositivo conectado a esta rotina"
+                      : `${devicesTotal} dispositivos conectados a esta rotina`}
+                </p>
+              </div>
+              {devicesData ? (
+                <Badge variant="secondary" className="tabular-nums">
+                  {devicesTotal} {devicesTotal === 1 ? "aparelho" : "aparelhos"}
+                </Badge>
+              ) : null}
+            </div>
+
+            {devicesData && devicesData.devices.length > 0 ? (
+              <ul className="divide-y rounded-lg border bg-card">
+                {devicesData.devices.map((device) => {
+                  const Icon = isMobileLabel(device.device_label) ? Smartphone : Laptop;
+                  const lastUsed = formatDateTime(device.last_used_at);
+                  return (
+                    <li
+                      key={device.device_id}
+                      className="flex items-center justify-between gap-3 px-3 py-2.5"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Icon
+                          aria-hidden
+                          className="size-4 shrink-0 text-muted-foreground"
+                        />
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium text-foreground">
+                            {device.device_label}
+                          </p>
+                          {lastUsed ? (
+                            <p className="text-xs text-muted-foreground">
+                              Último acesso em {lastUsed}
+                            </p>
+                          ) : null}
+                        </div>
+                      </div>
+                      {device.is_current ? (
+                        <Badge variant="outline" className="shrink-0">
+                          Este aparelho
+                        </Badge>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+
+            {devicesNotice ? (
+              <Alert variant="success">
+                <Check aria-hidden />
+                <AlertDescription>{devicesNotice}</AlertDescription>
+              </Alert>
+            ) : null}
+
+            {devicesError ? (
+              <Alert variant="destructive">
+                <ShieldAlert aria-hidden />
+                <AlertDescription>{devicesError}</AlertDescription>
+              </Alert>
+            ) : null}
+
+            <div className="flex flex-col gap-2 pt-1 sm:flex-row sm:flex-wrap">
+              <Button
+                type="button"
+                variant="secondary"
+                className="min-h-11"
+                onClick={() => {
+                  setDevicesNotice(null);
+                  setPairingOpen(true);
+                }}
+              >
+                <QrCode aria-hidden className="shrink-0" />
+                Conectar outro dispositivo
+              </Button>
+
+              {devicesTotal > 1 ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11"
+                  disabled={revokingOthers}
+                  onClick={() => void handleRevokeOtherDevices()}
+                >
+                  {revokingOthers ? (
+                    <Loader2 aria-hidden className="shrink-0 animate-spin" />
+                  ) : (
+                    <Unlink aria-hidden className="shrink-0" />
+                  )}
+                  {revokingOthers ? "Desconectando…" : "Desconectar outros dispositivos"}
+                </Button>
+              ) : null}
+
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={() => {
+                  setLogoutError(null);
+                  setLogoutOpen(true);
+                }}
+              >
+                <LogOut aria-hidden className="shrink-0" />
+                Sair só deste dispositivo
+              </Button>
+            </div>
+          </section>
+
           <p className="text-sm text-muted-foreground">
             O uso do Vezo depende do seu consentimento explícito. Você pode consultar o resumo do
             tratamento de dados ou revogar seu consentimento apagando imediatamente toda a sessão.
@@ -419,6 +664,73 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
           </div>
         </CardContent>
       </Card>
+
+      {/* Modal de pareamento por QR Code + código curto */}
+      <DevicePairingDialog
+        open={pairingOpen}
+        onOpenChange={(open) => {
+          setPairingOpen(open);
+          if (!open) {
+            void reloadDevices();
+          }
+        }}
+        onSessionInvalidated={() => void refresh()}
+      />
+
+      {/* Modal de confirmação de saída apenas deste dispositivo */}
+      <Dialog open={logoutOpen} onOpenChange={(open) => !loggingOut && setLogoutOpen(open)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Sair só deste dispositivo?</DialogTitle>
+            <DialogDescription>
+              Apenas este navegador será desconectado. Sua rotina, compromissos e arquivos
+              continuam salvos nos outros dispositivos conectados.
+            </DialogDescription>
+          </DialogHeader>
+
+          {devicesTotal <= 1 ? (
+            <Alert variant="warning">
+              <AlertTriangle aria-hidden />
+              <AlertDescription>
+                Este é o único aparelho conectado agora. Se quiser continuar usando esta mesma
+                rotina depois, conecte outro dispositivo antes de sair.
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
+          {logoutError ? (
+            <Alert variant="destructive">
+              <ShieldAlert aria-hidden />
+              <AlertDescription>{logoutError}</AlertDescription>
+            </Alert>
+          ) : null}
+
+          <DialogFooter className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              disabled={loggingOut}
+              onClick={() => setLogoutOpen(false)}
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              className="min-h-11"
+              disabled={loggingOut}
+              onClick={() => void handleLogoutCurrentDevice()}
+            >
+              {loggingOut ? (
+                <Loader2 aria-hidden className="animate-spin" />
+              ) : (
+                <LogOut aria-hidden />
+              )}
+              {loggingOut ? "Saindo…" : "Sair deste dispositivo"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Modal de confirmação de revogação LGPD */}
       <Dialog open={revokeOpen} onOpenChange={(open) => !revoking && setRevokeOpen(open)}>

@@ -160,6 +160,43 @@ export interface SessionRevokeResponse {
   message: string;
 }
 
+export interface PairingCodeResponse {
+  /** Código curto de uso único no formato "XXXX-XXXX-XXXX". */
+  code: string;
+  expires_at: IsoDateTime;
+  expires_in_seconds: number;
+  /** Caminho relativo com fragmento (`#code=`), ex.: "/conectar#code=XXXX-XXXX-XXXX". */
+  pair_path: string;
+}
+
+export interface SessionLinkRequest {
+  code: string;
+  device_label?: string | null;
+}
+
+export interface SessionDeviceInfo {
+  device_id: string;
+  device_label: string;
+  created_at: IsoDateTime;
+  last_used_at: IsoDateTime;
+  is_current: boolean;
+}
+
+export interface SessionDevicesResponse {
+  devices: SessionDeviceInfo[];
+  total: number;
+}
+
+export interface SessionLogoutResponse {
+  status: "logged_out";
+  message: string;
+}
+
+export interface SessionRevokeOthersResponse {
+  revoked_count: number;
+  remaining_devices: number;
+}
+
 export interface ScheduleItemCreate extends Interval {
   label: string;
   kind?: ScheduleItemKind;

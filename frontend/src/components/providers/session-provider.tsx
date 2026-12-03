@@ -17,6 +17,7 @@ import {
 import { ApiError, api, isApiError } from "@/lib/api";
 import type {
   SessionCreateRequest,
+  SessionLogoutResponse,
   SessionPreferences,
   SessionResponse,
   SessionRevokeResponse,
@@ -53,6 +54,10 @@ interface SessionContextValue {
   commitSession: (session: SessionResponse) => void;
   /** Atualiza as preferências em memória após PUT/PATCH /preferences (evita flicker). */
   setPreferences: (preferences: SessionPreferences) => void;
+  /** Conecta este dispositivo a uma sessão existente usando código curto (POST /sessions/link). */
+  linkSession: (code: string, deviceLabel?: string) => Promise<SessionResponse>;
+  /** Desconecta apenas este dispositivo (POST /sessions/logout), preservando os demais. */
+  logoutSession: () => Promise<SessionLogoutResponse>;
   /** Revoga o consentimento LGPD (DELETE /sessions/me), apaga dados e volta para anônimo. */
   revokeSession: () => Promise<SessionRevokeResponse>;
 }
@@ -191,6 +196,32 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     );
   }, []);
 
+  const linkSession = useCallback(
+    async (code: string, deviceLabel?: string) => {
+      const trimmedLabel = deviceLabel?.trim();
+      const session = await api.sessions.link(
+        trimmedLabel ? { code, device_label: trimmedLabel } : { code },
+      );
+      const sanitized: SessionResponse = { ...session, session_token: null };
+      clearOnboardingDraft();
+      clearOnboardingUploadedFiles();
+      commitSession(sanitized);
+      return sanitized;
+    },
+    [commitSession],
+  );
+
+  const logoutSession = useCallback(async () => {
+    const result = await api.sessions.logout();
+    writeSessionHint(false);
+    clearOnboardingDraft();
+    clearOnboardingUploadedFiles();
+    setSessionExpiredNotice(false);
+    setSessionRevokedNotice(false);
+    setState({ status: "anonymous" });
+    return result;
+  }, []);
+
   const revokeSession = useCallback(async () => {
     const result = await api.sessions.revoke();
     writeSessionHint(false);
@@ -213,6 +244,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       createSession,
       commitSession,
       setPreferences,
+      linkSession,
+      logoutSession,
       revokeSession,
     }),
     [
@@ -225,6 +258,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       createSession,
       commitSession,
       setPreferences,
+      linkSession,
+      logoutSession,
       revokeSession,
     ],
   );
