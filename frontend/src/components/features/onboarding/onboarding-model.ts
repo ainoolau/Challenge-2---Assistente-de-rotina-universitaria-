@@ -3,11 +3,12 @@
  * cenário de exemplo e conversão para os contratos da API FastAPI.
  *
  * Regras de privacidade (LGPD — minimização):
- * - O rascunho vive apenas no estado React do formulário: nada de localStorage,
- *   contexto global ou console.log.
+ * - O rascunho de preenchimento pode usar `sessionStorage` (apenas na aba atual,
+ *   nunca `localStorage`, nunca tokens ou dados pessoais identificáveis) e é
+ *   apagado ao concluir o onboarding ou revogar a sessão.
  * - O cenário de exemplo é 100% fictício (sem nomes, matrícula ou instituição).
  * - Toda regra de agenda (sono protegido, conflitos) é decidida pelo backend;
- *   aqui só validamos formato e coerência básica dos campos.
+ *   aqui só validamos formato, duração sustentável de sono e coerência básica.
  */
 
 import type { FieldError } from "@/lib/api";
@@ -261,20 +262,146 @@ export function exampleScenario(defaultDateKey: string): CommitmentDraft[] {
 }
 
 // ---------------------------------------------------------------------------
+// Avaliação de janela de sono e proteção contra sobrecarga
+// ---------------------------------------------------------------------------
+
+const MINUTES_PER_DAY = 24 * 60;
+
+export type SleepAssessmentLevel =
+  | "blocked_same"
+  | "blocked_short"
+  | "blocked_long"
+  | "overload"
+  | "caution"
+  | "healthy";
+
+export interface SleepWindowAssessment {
+  minutes: number;
+  formattedDuration: string;
+  activeMinutes: number;
+  formattedActiveDuration: string;
+  level: SleepAssessmentLevel;
+}
+
+function parseHHMMToMinutes(value: string): number | null {
+  const match = /^(\d{2}):(\d{2})/.exec(value.trim());
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const mins = Number(match[2]);
+  if (
+    Number.isNaN(hours) ||
+    Number.isNaN(mins) ||
+    hours < 0 ||
+    hours > 23 ||
+    mins < 0 ||
+    mins > 59
+  ) {
+    return null;
+  }
+  return hours * 60 + mins;
+}
+
+export function formatSleepDuration(minutes: number): string {
+  if (minutes <= 0) return "0h";
+  if (minutes < 60) return `${minutes}min`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m === 0 ? `${h}h` : `${h}h${String(m).padStart(2, "0")}`;
+}
+
+/**
+ * Calcula a duração cíclica (em minutos) entre `sleepStart` e `sleepEnd`,
+ * tratando corretamente virada de meia-noite (ex.: 22:00 → 06:00 = 480 min).
+ */
+export function computeSleepDurationMinutes(sleepStart: string, sleepEnd: string): number {
+  const start = parseHHMMToMinutes(sleepStart);
+  const end = parseHHMMToMinutes(sleepEnd);
+  if (start === null || end === null || start === end) return 0;
+  const diff = end - start;
+  return diff > 0 ? diff : MINUTES_PER_DAY + diff;
+}
+
+/**
+ * Classifica a janela de sono em faixas de segurança e qualidade de vida:
+ * - 0 min -> blocked_same
+ * - < 4h (240 min) -> blocked_short
+ * - > 14h (840 min) -> blocked_long
+ * - 4h–5h59 (240..359) -> overload (exige confirmação consciente)
+ * - 6h–6h59 (360..419) -> caution (dica informacional leve)
+ * - 7h–14h (420..840) -> healthy
+ */
+export function assessSleepWindow(
+  sleepStart: string,
+  sleepEnd: string,
+): SleepWindowAssessment {
+  const minutes = computeSleepDurationMinutes(sleepStart, sleepEnd);
+  const activeMinutes = Math.max(0, MINUTES_PER_DAY - minutes);
+  let level: SleepAssessmentLevel;
+  if (minutes === 0) {
+    level = "blocked_same";
+  } else if (minutes < 240) {
+    level = "blocked_short";
+  } else if (minutes > 840) {
+    level = "blocked_long";
+  } else if (minutes < 360) {
+    level = "overload";
+  } else if (minutes < 420) {
+    level = "caution";
+  } else {
+    level = "healthy";
+  }
+  return {
+    minutes,
+    formattedDuration: formatSleepDuration(minutes),
+    activeMinutes,
+    formattedActiveDuration: formatSleepDuration(activeMinutes),
+    level,
+  };
+}
+
+/**
+ * Calcula `sleepStart` correspondente a `hours` horas antes de `sleepEnd`,
+ * arredondado para baixo em múltiplos de 5 min para garantir >= `hours` horas.
+ */
+export function suggestSleepStartForHours(sleepEnd: string, hours = 7): string {
+  const end = parseHHMMToMinutes(sleepEnd);
+  if (end === null) return "23:00";
+  const raw = (end - hours * 60 + MINUTES_PER_DAY * 2) % MINUTES_PER_DAY;
+  const rounded = Math.floor(raw / 5) * 5;
+  const h = Math.floor(rounded / 60) % 24;
+  const m = rounded % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+// ---------------------------------------------------------------------------
 // Validações de cliente (formato e coerência — regras de agenda ficam no backend)
 // ---------------------------------------------------------------------------
 
 export type FieldErrors<K extends string> = Partial<Record<K, string>>;
+export type WellbeingErrorField = keyof WellbeingDraft | "sleepOverload";
 
 export function validateWellbeing(
   draft: WellbeingDraft,
-): FieldErrors<keyof WellbeingDraft> {
-  const errors: FieldErrors<keyof WellbeingDraft> = {};
+  options: { overloadConfirmed?: boolean } = {},
+): FieldErrors<WellbeingErrorField> {
+  const errors: FieldErrors<WellbeingErrorField> = {};
   if (!isValidTimezone(draft.timezone)) errors.timezone = "Escolha um fuso horário válido.";
-  if (!draft.sleepStart) errors.sleepStart = "Informe quando seu sono começa.";
-  if (!draft.sleepEnd) errors.sleepEnd = "Informe quando seu sono termina.";
-  if (draft.sleepStart && draft.sleepEnd && draft.sleepStart === draft.sleepEnd) {
-    errors.sleepEnd = "O fim do sono precisa ser diferente do início.";
+  if (!draft.sleepEnd) errors.sleepEnd = "Informe quando você costuma acordar.";
+  if (!draft.sleepStart) errors.sleepStart = "Informe quando você costuma dormir.";
+  if (draft.sleepStart && draft.sleepEnd) {
+    const assessment = assessSleepWindow(draft.sleepStart, draft.sleepEnd);
+    if (assessment.level === "blocked_same") {
+      errors.sleepStart = "O horário de dormir precisa ser diferente do de acordar.";
+    } else if (assessment.level === "blocked_short") {
+      errors.sleepStart =
+        "Configure pelo menos 4 horas de sono protegido para manter uma rotina sustentável.";
+    } else if (assessment.level === "blocked_long") {
+      errors.sleepStart =
+        "A janela de sono passou de 14 horas. Verifique se os horários de acordar e dormir não estão invertidos.";
+    } else if (assessment.level === "overload" && !options.overloadConfirmed) {
+      errors.sleepOverload =
+        "Confirme que está ciente do risco de sobrecarga ou ajuste sua janela para pelo menos 6 horas.";
+    }
   }
   if (draft.maxBlockMinutes < 15 || draft.maxBlockMinutes > 240) {
     errors.maxBlockMinutes = "Escolha entre 15 e 240 minutos.";
@@ -283,6 +410,162 @@ export function validateWellbeing(
     errors.bufferMinutes = "Escolha entre 0 e 120 minutos.";
   }
   return errors;
+}
+
+// ---------------------------------------------------------------------------
+// Rascunho efêmero em sessionStorage (nunca salva tokens nem PII)
+// ---------------------------------------------------------------------------
+
+export const ONBOARDING_DRAFT_STORAGE_KEY = "vezo:onboarding-draft-v1";
+export const ONBOARDING_UPLOADED_FILES_KEY = "vezo:onboarding-uploaded-files";
+export const ONBOARDING_UPLOAD_WARNINGS_KEY = "vezo:onboarding-upload-warnings";
+
+export interface OnboardingDraftSnapshot {
+  version: 1;
+  stepIndex: number;
+  consent: boolean;
+  wellbeing: WellbeingDraft;
+  overloadConfirmed: boolean;
+  commitments: CommitmentDraft[];
+}
+
+function isValidCommitmentKind(value: unknown): value is CommitmentKind {
+  return value === "class" || value === "work" || value === "commute" || value === "other";
+}
+
+function isValidModality(value: unknown): value is ScheduleModality {
+  return value === "presencial" || value === "remoto" || value === "hibrido";
+}
+
+function sanitizeCommitment(raw: unknown): CommitmentDraft | null {
+  if (!raw || typeof raw !== "object") return null;
+  const item = raw as Record<string, unknown>;
+  if (typeof item.id !== "string" || !item.id) return null;
+  return {
+    id: item.id,
+    kind: isValidCommitmentKind(item.kind) ? item.kind : "class",
+    label: typeof item.label === "string" ? item.label : "",
+    frequency: item.frequency === "once" ? "once" : "weekly",
+    weekdays: Array.isArray(item.weekdays)
+      ? item.weekdays.filter(
+          (d): d is number => typeof d === "number" && Number.isInteger(d) && d >= 0 && d <= 6,
+        )
+      : [],
+    dateKey: typeof item.dateKey === "string" ? item.dateKey : "",
+    startTime: typeof item.startTime === "string" ? item.startTime : "",
+    endTime: typeof item.endTime === "string" ? item.endTime : "",
+    modality: isValidModality(item.modality) ? item.modality : "presencial",
+    allowOverlap: Boolean(item.allowOverlap),
+    bufferBeforeMinutes:
+      typeof item.bufferBeforeMinutes === "number" && Number.isFinite(item.bufferBeforeMinutes)
+        ? Math.max(0, Math.min(180, item.bufferBeforeMinutes))
+        : 0,
+    bufferAfterMinutes:
+      typeof item.bufferAfterMinutes === "number" && Number.isFinite(item.bufferAfterMinutes)
+        ? Math.max(0, Math.min(180, item.bufferAfterMinutes))
+        : 0,
+  };
+}
+
+export function loadOnboardingDraft(): OnboardingDraftSnapshot | null {
+  try {
+    if (typeof window === "undefined") return null;
+    const raw = window.sessionStorage.getItem(ONBOARDING_DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<OnboardingDraftSnapshot> | null;
+    if (!parsed || parsed.version !== 1 || !parsed.wellbeing) return null;
+    const fallback = initialWellbeing(null);
+    const wb = parsed.wellbeing as Partial<WellbeingDraft>;
+    const wellbeing: WellbeingDraft = {
+      timezone:
+        typeof wb.timezone === "string" && isValidTimezone(wb.timezone)
+          ? wb.timezone
+          : fallback.timezone,
+      sleepStart: typeof wb.sleepStart === "string" ? wb.sleepStart : fallback.sleepStart,
+      sleepEnd: typeof wb.sleepEnd === "string" ? wb.sleepEnd : fallback.sleepEnd,
+      maxBlockMinutes:
+        typeof wb.maxBlockMinutes === "number" && Number.isFinite(wb.maxBlockMinutes)
+          ? wb.maxBlockMinutes
+          : fallback.maxBlockMinutes,
+      bufferMinutes:
+        typeof wb.bufferMinutes === "number" && Number.isFinite(wb.bufferMinutes)
+          ? wb.bufferMinutes
+          : fallback.bufferMinutes,
+    };
+    const rawStep = typeof parsed.stepIndex === "number" ? Math.trunc(parsed.stepIndex) : 0;
+    const stepIndex = Math.max(0, Math.min(STEPS.length - 1, rawStep));
+    const commitments = Array.isArray(parsed.commitments)
+      ? parsed.commitments
+          .map(sanitizeCommitment)
+          .filter((item): item is CommitmentDraft => item !== null)
+      : [];
+    return {
+      version: 1,
+      stepIndex,
+      consent: Boolean(parsed.consent),
+      wellbeing,
+      overloadConfirmed: Boolean(parsed.overloadConfirmed),
+      commitments,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveOnboardingDraft(
+  snapshot: Omit<OnboardingDraftSnapshot, "version">,
+): void {
+  try {
+    if (typeof window === "undefined") return;
+    const payload: OnboardingDraftSnapshot = {
+      version: 1,
+      stepIndex: snapshot.stepIndex,
+      consent: snapshot.consent,
+      wellbeing: snapshot.wellbeing,
+      overloadConfirmed: snapshot.overloadConfirmed,
+      commitments: snapshot.commitments,
+    };
+    window.sessionStorage.setItem(ONBOARDING_DRAFT_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Storage indisponível (SSR, modo privado restrito ou cota excedida) — segue normalmente.
+  }
+}
+
+export function clearOnboardingDraft(): void {
+  try {
+    if (typeof window === "undefined") return;
+    window.sessionStorage.removeItem(ONBOARDING_DRAFT_STORAGE_KEY);
+  } catch {
+    // Ignora falhas de storage em modo restrito.
+  }
+}
+
+export function saveOnboardingUploadedFiles(filenames: string[]): void {
+  try {
+    if (typeof window === "undefined" || filenames.length === 0) return;
+    window.sessionStorage.setItem(ONBOARDING_UPLOADED_FILES_KEY, JSON.stringify(filenames));
+  } catch {
+    // Ignora falhas de storage.
+  }
+}
+
+export function clearOnboardingUploadedFiles(): void {
+  try {
+    if (typeof window === "undefined") return;
+    window.sessionStorage.removeItem(ONBOARDING_UPLOADED_FILES_KEY);
+    window.sessionStorage.removeItem(ONBOARDING_UPLOAD_WARNINGS_KEY);
+  } catch {
+    // Ignora falhas de storage.
+  }
+}
+
+export function saveOnboardingUploadWarnings(filenames: string[]): void {
+  try {
+    if (typeof window === "undefined" || filenames.length === 0) return;
+    window.sessionStorage.setItem(ONBOARDING_UPLOAD_WARNINGS_KEY, JSON.stringify(filenames));
+  } catch {
+    // Ignora falhas de storage.
+  }
 }
 
 export type CommitmentField =

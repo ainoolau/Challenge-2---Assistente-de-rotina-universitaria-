@@ -25,6 +25,7 @@ import {
   type CommitmentDraft,
   type FieldErrors,
   type WellbeingDraft,
+  type WellbeingErrorField,
 } from "@/components/features/onboarding/onboarding-model";
 import {
   StepCommitments,
@@ -126,7 +127,8 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
   const router = useRouter();
 
   const [wellbeing, setWellbeing] = useState<WellbeingDraft>(() => initialWellbeing(preferences));
-  const [wellbeingErrors, setWellbeingErrors] = useState<FieldErrors<keyof WellbeingDraft>>({});
+  const [overloadConfirmed, setOverloadConfirmed] = useState(false);
+  const [wellbeingErrors, setWellbeingErrors] = useState<FieldErrors<WellbeingErrorField>>({});
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<ApiError | null>(null);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
@@ -147,9 +149,10 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
     wellbeing.sleepEnd !== initialDraft.sleepEnd ||
     wellbeing.maxBlockMinutes !== initialDraft.maxBlockMinutes ||
     wellbeing.bufferMinutes !== initialDraft.bufferMinutes;
+  const isWellbeingValid = !hasErrors(validateWellbeing(wellbeing, { overloadConfirmed }));
 
   async function handleSavePreferences() {
-    const errors = validateWellbeing(wellbeing);
+    const errors = validateWellbeing(wellbeing, { overloadConfirmed });
     setWellbeingErrors(errors);
     if (hasErrors(errors)) return;
 
@@ -233,13 +236,28 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
             draft={wellbeing}
             onChange={(patch) => {
               const merged = { ...wellbeing, ...patch };
+              const sleepChanged =
+                patch.sleepStart !== undefined || patch.sleepEnd !== undefined;
+              const nextConfirmed = sleepChanged ? false : overloadConfirmed;
+              if (sleepChanged) setOverloadConfirmed(false);
               setWellbeing(merged);
               setSaveSuccess(null);
               if (hasErrors(wellbeingErrors)) {
-                setWellbeingErrors(validateWellbeing(merged));
+                setWellbeingErrors(
+                  validateWellbeing(merged, { overloadConfirmed: nextConfirmed }),
+                );
               }
             }}
             errors={wellbeingErrors}
+            overloadConfirmed={overloadConfirmed}
+            onOverloadConfirmedChange={(checked) => {
+              setOverloadConfirmed(checked);
+              if (hasErrors(wellbeingErrors)) {
+                setWellbeingErrors(
+                  validateWellbeing(wellbeing, { overloadConfirmed: checked }),
+                );
+              }
+            }}
           />
 
           {saveSuccess ? (
@@ -292,7 +310,7 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
             <Button
               type="button"
               size="lg"
-              disabled={!isDirty || saving}
+              disabled={!isDirty || saving || !isWellbeingValid}
               onClick={() => void handleSavePreferences()}
             >
               {saving ? <Loader2 aria-hidden className="animate-spin" /> : <Check aria-hidden />}

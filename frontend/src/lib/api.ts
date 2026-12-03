@@ -120,6 +120,14 @@ function toFieldErrors(items: ValidationErrorItem[]): FieldError[] {
 
 async function toApiError(response: Response): Promise<ApiError> {
   const kind = kindFromStatus(response.status);
+  if (response.status === 405) {
+    return new ApiError(
+      response.status,
+      kind,
+      "Esta operação não está disponível na versão atual do servidor. Atualize o app ou tente novamente.",
+    );
+  }
+
   let body: Partial<ApiErrorBody> | null = null;
   try {
     body = (await response.json()) as Partial<ApiErrorBody>;

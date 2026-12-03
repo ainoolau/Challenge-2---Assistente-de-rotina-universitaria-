@@ -26,6 +26,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { api, isApiError } from "@/lib/api";
+import {
+  ACCEPTED_EXTENSIONS,
+  MAX_PRIVATE_DOCUMENTS,
+  isAudioFile,
+  isImageFile,
+  validateUploadFile,
+} from "@/lib/file-validation";
 import { cn } from "@/lib/utils";
 import type {
   ChatScope,
@@ -36,24 +43,6 @@ import type {
 
 import { ChatImportProposal } from "./chat-import-proposal";
 
-const ACCEPTED_EXTENSIONS =
-  ".pdf,.txt,.docx,.png,.jpg,.jpeg,.ogg,.mp3,.wav,.webm,.m4a";
-
-const MAX_BYTES_BY_EXT: Record<string, number> = {
-  ".txt": 1 * 1024 * 1024,
-  ".docx": 3 * 1024 * 1024,
-  ".pdf": 4 * 1024 * 1024,
-  ".png": 4 * 1024 * 1024,
-  ".jpg": 4 * 1024 * 1024,
-  ".jpeg": 4 * 1024 * 1024,
-  ".ogg": 4 * 1024 * 1024,
-  ".mp3": 4 * 1024 * 1024,
-  ".wav": 4 * 1024 * 1024,
-  ".webm": 4 * 1024 * 1024,
-  ".m4a": 4 * 1024 * 1024,
-};
-
-const MAX_PRIVATE_DOCUMENTS = 10;
 const MIN_RECORDING_SECONDS = 1;
 const MAX_RECORDING_SECONDS = 120;
 
@@ -91,20 +80,9 @@ function buildVoiceFilename(ext: string): string {
 }
 
 function docIcon(filename: string) {
-  const lower = filename.toLowerCase();
-  if (/\.(png|jpe?g)$/.test(lower)) return ImageIcon;
-  if (/\.(ogg|mp3|wav|webm|m4a)$/.test(lower)) return Mic;
+  if (isImageFile(filename)) return ImageIcon;
+  if (isAudioFile(filename)) return Mic;
   return FileText;
-}
-
-function getFileExtension(filename: string): string {
-  const dot = filename.lastIndexOf(".");
-  return dot >= 0 ? filename.slice(dot).toLowerCase() : "";
-}
-
-function formatLimitMB(bytes: number): string {
-  const mb = bytes / (1024 * 1024);
-  return Number.isInteger(mb) ? `${mb} MB` : `${mb.toFixed(1)} MB`;
 }
 
 interface ChatDocumentsProps {
@@ -201,32 +179,12 @@ export function ChatDocuments({
   }, [recording]);
 
   async function uploadFile(file: File, label: string) {
-    const ext = getFileExtension(file.name);
-    const maxBytes = MAX_BYTES_BY_EXT[ext];
-    if (!maxBytes) {
-      setNotice({
-        variant: "warning",
-        text: "Formato não suportado. Envie PDF, DOCX, TXT, imagem (PNG/JPG) ou áudio (MP3/OGG/WAV/M4A/WEBM).",
-      });
-      return;
-    }
-    if (file.size === 0) {
-      setNotice({ variant: "warning", text: "O arquivo selecionado está vazio." });
-      return;
-    }
-    if (file.size > maxBytes) {
-      setNotice({
-        variant: "warning",
-        text: `Este arquivo ultrapassa o limite de ${formatLimitMB(maxBytes)} para ${ext.toUpperCase()}. Envie uma versão menor ou apenas as páginas necessárias.`,
-      });
-      return;
-    }
-    const alreadyExists = documents.some((doc) => doc.filename === file.name);
-    if (!alreadyExists && documents.length >= MAX_PRIVATE_DOCUMENTS) {
-      setNotice({
-        variant: "warning",
-        text: `Limite de ${MAX_PRIVATE_DOCUMENTS} arquivos na sessão atingido. Remova um arquivo antigo em Meus Arquivos para enviar outro.`,
-      });
+    const validation = validateUploadFile(file, {
+      existingFilenames: documents.map((doc) => doc.filename),
+      maxFiles: MAX_PRIVATE_DOCUMENTS,
+    });
+    if (!validation.ok) {
+      setNotice({ variant: "warning", text: validation.message });
       return;
     }
 
@@ -263,11 +221,9 @@ export function ChatDocuments({
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    const isAudio = /\.(ogg|mp3|wav|webm|m4a)$/i.test(file.name);
-    const isImage = /\.(png|jpe?g)$/i.test(file.name);
-    const label = isAudio
+    const label = isAudioFile(file.name)
       ? "Transcrevendo áudio…"
-      : isImage
+      : isImageFile(file.name)
         ? "Verificando e extraindo texto da imagem…"
         : "Processando documento…";
     void uploadFile(file, label);

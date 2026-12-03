@@ -4,21 +4,35 @@ import {
   Briefcase,
   Bus,
   CheckCircle2,
+  FileText,
   Flag,
   GraduationCap,
+  Image as ImageIcon,
+  Mic,
+  Paperclip,
   Pencil,
   Plus,
   ShieldAlert,
   Trash2,
   Wand2,
+  X,
 } from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { TimePickerField } from "@/components/ui/time-picker-field";
+import {
+  ACCEPTED_EXTENSIONS,
+  MAX_ONBOARDING_FILES,
+  formatFileSize,
+  isAudioFile,
+  isImageFile,
+  validateUploadFile,
+} from "@/lib/file-validation";
 import { cn } from "@/lib/utils";
 
 import { MODALITY_LABELS, MODALITY_OPTIONS } from "../routine/schedule-utils";
@@ -74,6 +88,15 @@ interface StepCommitmentsProps {
   /** Compromisso aberto no editor (estado elevado para o wizard bloquear "Continuar"). */
   editing: CommitmentDraft | null;
   onEditingChange: (draft: CommitmentDraft | null) => void;
+  /** Anexos opcionais para envio ao finalizar o onboarding (até 5 arquivos). */
+  attachments?: File[];
+  onAttachmentsChange?: (next: File[]) => void;
+}
+
+function attachmentIcon(filename: string) {
+  if (isImageFile(filename)) return ImageIcon;
+  if (isAudioFile(filename)) return Mic;
+  return FileText;
 }
 
 /** Etapa 3 — Compromissos fixos e compromissos pontuais com data. */
@@ -85,8 +108,12 @@ export function StepCommitments({
   failures,
   editing,
   onEditingChange: setEditing,
+  attachments,
+  onAttachmentsChange,
 }: StepCommitmentsProps) {
   const isNew = editing ? !commitments.some((c) => c.id === editing.id) : false;
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [attachmentWarning, setAttachmentWarning] = useState<string | null>(null);
 
   function save(draft: CommitmentDraft) {
     onChange(
@@ -98,6 +125,42 @@ export function StepCommitments({
   function savedDays(commitment: CommitmentDraft): number[] {
     if (commitment.frequency !== "weekly") return [];
     return commitment.weekdays.filter((d) => savedKeys.has(occurrenceKey(commitment.id, d)));
+  }
+
+  function handleAttachmentsSelected(event: ChangeEvent<HTMLInputElement>) {
+    const picked = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (!onAttachmentsChange || !attachments || picked.length === 0) return;
+
+    const next = [...attachments];
+    const warnings: string[] = [];
+
+    for (const file of picked) {
+      if (next.some((existing) => existing.name === file.name)) {
+        warnings.push(`"${file.name}" já está na lista.`);
+        continue;
+      }
+      const validation = validateUploadFile(file, {
+        existingFilenames: next.map((item) => item.name),
+        maxFiles: MAX_ONBOARDING_FILES,
+        limitReachedMessage: `Você pode anexar até ${MAX_ONBOARDING_FILES} arquivos no onboarding. Os demais podem ser enviados depois em Meus Arquivos.`,
+      });
+      if (!validation.ok) {
+        warnings.push(`${file.name}: ${validation.message}`);
+        if (validation.reason === "limit_reached") break;
+        continue;
+      }
+      next.push(file);
+    }
+
+    onAttachmentsChange(next);
+    setAttachmentWarning(warnings.length > 0 ? warnings.join(" ") : null);
+  }
+
+  function removeAttachment(filename: string) {
+    if (!onAttachmentsChange || !attachments) return;
+    onAttachmentsChange(attachments.filter((file) => file.name !== filename));
+    setAttachmentWarning(null);
   }
 
   return (
@@ -248,6 +311,95 @@ export function StepCommitments({
             {commitments.length > 0 ? "Substituir pelo cenário exemplo" : "Carregar cenário exemplo"}
           </Button>
         </div>
+      ) : null}
+
+      {attachments && onAttachmentsChange ? (
+        <section
+          aria-label="Anexar documentos acadêmicos (opcional)"
+          className="flex flex-col gap-3 rounded-lg border bg-card p-4"
+        >
+          <div className="flex flex-col gap-1">
+            <h3 className="text-sm font-semibold">
+              Tem grade horária, edital ou plano de ensino? Anexe agora (opcional)
+            </h3>
+            <p className="text-xs text-muted-foreground">
+              Envie até {MAX_ONBOARDING_FILES} arquivos (PDF, DOCX, TXT, imagem ou áudio; TXT até
+              1 MB, DOCX até 3 MB, demais até 4 MB). Você pode pular esta parte e enviar depois no
+              Chat.
+            </p>
+          </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept={ACCEPTED_EXTENSIONS}
+            onChange={handleAttachmentsSelected}
+            className="sr-only"
+            aria-label="Selecionar arquivos acadêmicos opcionais"
+          />
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={attachments.length >= MAX_ONBOARDING_FILES}
+            onClick={() => fileInputRef.current?.click()}
+            className="min-h-11 self-start"
+          >
+            <Paperclip aria-hidden />
+            {attachments.length > 0
+              ? `Anexar mais (${attachments.length}/${MAX_ONBOARDING_FILES})`
+              : "Anexar arquivos"}
+          </Button>
+
+          {attachmentWarning ? (
+            <Alert variant="warning">
+              <AlertDescription className="flex items-start justify-between gap-2 text-xs">
+                <span>{attachmentWarning}</span>
+                <button
+                  type="button"
+                  onClick={() => setAttachmentWarning(null)}
+                  aria-label="Fechar aviso de arquivo"
+                  className="shrink-0 rounded p-1 hover:bg-muted"
+                >
+                  <X aria-hidden className="size-3.5" />
+                </button>
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
+          {attachments.length > 0 ? (
+            <ul
+              className="flex flex-wrap gap-2"
+              aria-label="Arquivos selecionados para envio"
+            >
+              {attachments.map((file) => {
+                const Icon = attachmentIcon(file.name);
+                return (
+                  <li
+                    key={file.name}
+                    className="inline-flex max-w-full items-center gap-1.5 rounded-lg border bg-secondary/60 py-1 pr-1 pl-2.5 text-xs"
+                  >
+                    <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate font-medium">{file.name}</span>
+                    <span className="shrink-0 font-mono text-muted-foreground tabular-nums">
+                      ({formatFileSize(file.size)})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removeAttachment(file.name)}
+                      aria-label={`Remover ${file.name}`}
+                      className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      <X aria-hidden className="size-3.5" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+        </section>
       ) : null}
     </div>
   );

@@ -10,6 +10,10 @@ import {
   type ReactNode,
 } from "react";
 
+import {
+  clearOnboardingDraft,
+  clearOnboardingUploadedFiles,
+} from "@/components/features/onboarding/onboarding-model";
 import { ApiError, api, isApiError } from "@/lib/api";
 import type {
   SessionCreateRequest,
@@ -41,7 +45,12 @@ interface SessionContextValue {
   /** Revalida a sessão no backend (ex.: após voltar a ficar online). */
   refresh: (options?: { silent?: boolean }) => Promise<void>;
   /** Cria a sessão (POST /sessions) — o backend devolve o cookie HttpOnly persistente. */
-  createSession: (body?: SessionCreateRequest) => Promise<SessionResponse>;
+  createSession: (
+    body?: SessionCreateRequest,
+    options?: { deferStateUpdate?: boolean },
+  ) => Promise<SessionResponse>;
+  /** Consolida no contexto uma sessão criada com `deferStateUpdate: true`. */
+  commitSession: (session: SessionResponse) => void;
   /** Atualiza as preferências em memória após PUT/PATCH /preferences (evita flicker). */
   setPreferences: (preferences: SessionPreferences) => void;
   /** Revoga o consentimento LGPD (DELETE /sessions/me), apaga dados e volta para anônimo. */
@@ -148,15 +157,28 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return () => controller.abort();
   }, []);
 
-  const createSession = useCallback(async (body: SessionCreateRequest = {}) => {
-    const session = await api.sessions.create(body);
+  const commitSession = useCallback((session: SessionResponse) => {
     // O token também vem no corpo, mas é descartado: o cookie HttpOnly é a fonte.
     writeSessionHint(true);
     setSessionExpiredNotice(false);
     setSessionRevokedNotice(false);
     setState({ status: "authenticated", session: { ...session, session_token: null } });
-    return session;
   }, []);
+
+  const createSession = useCallback(
+    async (
+      body: SessionCreateRequest = {},
+      options?: { deferStateUpdate?: boolean },
+    ) => {
+      const session = await api.sessions.create(body);
+      const sanitized: SessionResponse = { ...session, session_token: null };
+      if (!options?.deferStateUpdate) {
+        commitSession(sanitized);
+      }
+      return sanitized;
+    },
+    [commitSession],
+  );
 
   const setPreferences = useCallback((preferences: SessionPreferences) => {
     setState((current) =>
@@ -172,6 +194,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const revokeSession = useCallback(async () => {
     const result = await api.sessions.revoke();
     writeSessionHint(false);
+    clearOnboardingDraft();
+    clearOnboardingUploadedFiles();
     setSessionExpiredNotice(false);
     setSessionRevokedNotice(true);
     setState({ status: "anonymous" });
@@ -187,6 +211,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       clearSessionRevokedNotice,
       refresh,
       createSession,
+      commitSession,
       setPreferences,
       revokeSession,
     }),
@@ -198,6 +223,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       clearSessionRevokedNotice,
       refresh,
       createSession,
+      commitSession,
       setPreferences,
       revokeSession,
     ],

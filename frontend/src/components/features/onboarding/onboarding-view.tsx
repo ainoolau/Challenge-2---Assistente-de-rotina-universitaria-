@@ -11,15 +11,20 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ApiError, api, isApiError } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import type { SessionPreferences } from "@/types/api";
+import type { SessionPreferences, SessionResponse } from "@/types/api";
 
 import { formatDayHeader, getWeekKeys, toDateKey } from "../routine/schedule-utils";
 import {
   STEPS,
+  clearOnboardingDraft,
   describeFieldErrors,
   expandOccurrences,
   hasErrors,
   initialWellbeing,
+  loadOnboardingDraft,
+  saveOnboardingDraft,
+  saveOnboardingUploadWarnings,
+  saveOnboardingUploadedFiles,
   toPreferencesUpdate,
   toSessionCreate,
   validateWellbeing,
@@ -27,6 +32,7 @@ import {
   type FieldErrors,
   type StepId,
   type WellbeingDraft,
+  type WellbeingErrorField,
 } from "./onboarding-model";
 import { StepCommitments, type CommitmentFailure } from "./step-commitments";
 import { StepConsent } from "./step-consent";
@@ -39,26 +45,41 @@ function toApiError(error: unknown, fallback: string): ApiError {
 
 /**
  * Onboarding (TASK-F1-02): consentimento LGPD → bem-estar → compromissos fixos →
- * revisão. Cria a sessão (POST /sessions) ou atualiza preferências (PUT /preferences)
- * e persiste os compromissos (POST /schedule), tratando 409/422 em português.
+ * revisão. Cria a sessão (POST /sessions) sem desmontar o wizard durante o submit,
+ * persiste compromissos (POST /schedule), envia anexos opcionais (POST /documents/upload)
+ * e só então consolida a sessão e navega para o dashboard (`/`).
  */
 export function OnboardingView() {
   const {
     state,
     refresh,
-    sessionExpiredNotice,
-    clearSessionExpiredNotice,
+    commitSession,
     sessionRevokedNotice,
     clearSessionRevokedNotice,
   } = useSession();
   const router = useRouter();
+  const finishingOnboardingRef = useRef(false);
 
-  // Usuário já autenticado com consentimento ativo não refaz o wizard de onboarding.
+  // Usuário já autenticado com consentimento ativo não refaz o wizard de onboarding,
+  // exceto durante a transição final controlada pelo próprio submit.
   useEffect(() => {
-    if (state.status === "authenticated" && state.session.preferences.consent_accepted) {
+    if (
+      !finishingOnboardingRef.current &&
+      state.status === "authenticated" &&
+      state.session.preferences.consent_accepted
+    ) {
       router.replace("/ajustes");
     }
   }, [state, router]);
+
+  function handleOnboardingComplete(session: SessionResponse | null) {
+    finishingOnboardingRef.current = true;
+    clearOnboardingDraft();
+    if (session) {
+      commitSession(session);
+    }
+    router.replace("/");
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-4 pt-7 pb-8 lg:py-10">
@@ -92,51 +113,58 @@ export function OnboardingView() {
               </AlertDescription>
             </Alert>
           ) : null}
-          {!sessionRevokedNotice && sessionExpiredNotice ? (
-            <Alert variant="warning">
-              <Info aria-hidden />
-              <AlertTitle>Sessão anterior não encontrada</AlertTitle>
-              <AlertDescription className="flex flex-col gap-2">
-                <span>
-                  Sua sessão anterior neste navegador expirou ou foi reiniciada. Configure sua
-                  rotina abaixo para iniciar uma nova sessão salva por até 30 dias.
-                </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="w-fit"
-                  onClick={clearSessionExpiredNotice}
-                >
-                  Entendi
-                </Button>
-              </AlertDescription>
-            </Alert>
-          ) : null}
-          <OnboardingWizard initialPrefs={null} />
+          <OnboardingWizard initialPrefs={null} onComplete={handleOnboardingComplete} />
         </>
       ) : null}
     </div>
   );
 }
 
-function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences | null }) {
-  const { state, createSession, setPreferences } = useSession();
-  const router = useRouter();
+function OnboardingWizard({
+  initialPrefs,
+  onComplete,
+}: {
+  initialPrefs: SessionPreferences | null;
+  onComplete: (session: SessionResponse | null) => void;
+}) {
+  const {
+    state,
+    createSession,
+    setPreferences,
+    sessionExpiredNotice,
+    clearSessionExpiredNotice,
+    sessionRevokedNotice,
+  } = useSession();
   const [hadSessionAtStart] = useState(initialPrefs !== null);
   const [today] = useState(() => new Date());
+  const [restoredDraft] = useState(() => (initialPrefs === null ? loadOnboardingDraft() : null));
+
   const sessionPrefs = state.status === "authenticated" ? state.session.preferences : null;
 
-  const [stepIndex, setStepIndex] = useState(0);
-  const [consent, setConsent] = useState(initialPrefs?.consent_accepted ?? false);
+  const [stepIndex, setStepIndex] = useState(() => restoredDraft?.stepIndex ?? 0);
+  const [consent, setConsent] = useState(
+    () => restoredDraft?.consent ?? initialPrefs?.consent_accepted ?? false,
+  );
   const [consentError, setConsentError] = useState<string>();
-  const [wellbeing, setWellbeing] = useState<WellbeingDraft>(() => initialWellbeing(initialPrefs));
-  const [wellbeingErrors, setWellbeingErrors] = useState<FieldErrors<keyof WellbeingDraft>>({});
-  const [commitments, setCommitments] = useState<CommitmentDraft[]>([]);
+  const [wellbeing, setWellbeing] = useState<WellbeingDraft>(
+    () => restoredDraft?.wellbeing ?? initialWellbeing(initialPrefs),
+  );
+  const [overloadConfirmed, setOverloadConfirmed] = useState(
+    () => restoredDraft?.overloadConfirmed ?? false,
+  );
+  const [wellbeingErrors, setWellbeingErrors] = useState<FieldErrors<WellbeingErrorField>>({});
+  const [commitments, setCommitments] = useState<CommitmentDraft[]>(
+    () => restoredDraft?.commitments ?? [],
+  );
+  const [attachments, setAttachments] = useState<File[]>([]);
   const [editing, setEditing] = useState<CommitmentDraft | null>(null);
   const [stepError, setStepError] = useState<string>();
 
+  // Sessão criada com deferStateUpdate durante o submit (evita desmontar o wizard em retentativas).
+  const [deferredSession, setDeferredSession] = useState<SessionResponse | null>(null);
   const [savedKeys, setSavedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const uploadedFilenamesRef = useRef<Set<string>>(new Set());
+  const completedRef = useRef(false);
   const [failures, setFailures] = useState<Record<string, CommitmentFailure>>({});
   const [submitError, setSubmitError] = useState<ApiError | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -146,6 +174,18 @@ function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences |
   const headingRef = useRef<HTMLHeadingElement>(null);
   const firstRender = useRef(true);
 
+  // Persiste rascunho em sessionStorage (sem tokens/PII) para não perder progresso no F5.
+  useEffect(() => {
+    if (completedRef.current) return;
+    saveOnboardingDraft({
+      stepIndex,
+      consent,
+      wellbeing,
+      overloadConfirmed,
+      commitments,
+    });
+  }, [stepIndex, consent, wellbeing, overloadConfirmed, commitments]);
+
   // Move o foco para o título da etapa a cada troca (leitores de tela e teclado).
   useEffect(() => {
     if (firstRender.current) {
@@ -154,6 +194,13 @@ function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences |
     }
     headingRef.current?.focus();
   }, [stepIndex]);
+
+  // Se o rascunho já restaurou além da Etapa 1 ou com consentimento aceito, limpa o aviso antigo.
+  useEffect(() => {
+    if (sessionExpiredNotice && (stepIndex > 0 || consent)) {
+      clearSessionExpiredNotice();
+    }
+  }, [sessionExpiredNotice, stepIndex, consent, clearSessionExpiredNotice]);
 
   const todayKey = toDateKey(today, wellbeing.timezone);
   const projectedOccurrences = expandOccurrences(commitments, wellbeing.timezone, today);
@@ -170,6 +217,9 @@ function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences |
   function goTo(id: StepId) {
     const index = STEPS.findIndex((s) => s.id === id);
     if (index >= 0) {
+      if (index > 0 && sessionExpiredNotice) {
+        clearSessionExpiredNotice();
+      }
       setStepError(undefined);
       setStepIndex(index);
     }
@@ -182,7 +232,7 @@ function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences |
       return !error;
     }
     if (id === "wellbeing") {
-      const errors = validateWellbeing(wellbeing);
+      const errors = validateWellbeing(wellbeing, { overloadConfirmed });
       setWellbeingErrors(errors);
       return !hasErrors(errors);
     }
@@ -198,6 +248,9 @@ function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences |
     if (!validateStep(step.id)) {
       headingRef.current?.focus();
       return;
+    }
+    if (stepIndex === 0 && sessionExpiredNotice) {
+      clearSessionExpiredNotice();
     }
     setStepIndex((i) => Math.min(i + 1, STEPS.length - 1));
   }
@@ -220,14 +273,26 @@ function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences |
     setSubmitError(null);
     setFailures({});
 
-    // 1) Sessão + preferências (consent_accepted=True; o backend grava consent_timestamp).
+    // 1) Sessão + preferências (sem disparar troca de estado/redirecionamento prematuro).
+    let activeSession: SessionResponse | null = deferredSession;
     try {
-      setProgress(sessionPrefs ? "Atualizando preferências…" : "Criando sua sessão…");
-      if (sessionPrefs) {
-        const updated = await api.preferences.replace(toPreferencesUpdate(wellbeing, sessionPrefs));
-        setPreferences(updated);
+      const existingPrefs = sessionPrefs ?? activeSession?.preferences ?? null;
+      setProgress(existingPrefs ? "Atualizando preferências…" : "Criando sua sessão…");
+      if (existingPrefs) {
+        const updated = await api.preferences.replace(
+          toPreferencesUpdate(wellbeing, existingPrefs),
+        );
+        if (sessionPrefs) {
+          setPreferences(updated);
+        } else if (activeSession) {
+          activeSession = { ...activeSession, preferences: updated };
+          setDeferredSession(activeSession);
+        }
       } else {
-        await createSession(toSessionCreate(wellbeing));
+        activeSession = await createSession(toSessionCreate(wellbeing), {
+          deferStateUpdate: true,
+        });
+        setDeferredSession(activeSession);
       }
     } catch (error) {
       setSubmitError(toApiError(error, "Não foi possível salvar suas preferências."));
@@ -255,7 +320,8 @@ function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences |
           fatal = apiError;
           break;
         }
-        const isSleep = apiError.kind === "conflict" && apiError.message.toLowerCase().includes("sono");
+        const isSleep =
+          apiError.kind === "conflict" && apiError.message.toLowerCase().includes("sono");
         const message = isSleep
           ? `invade seu sono protegido (${wellbeing.sleepStart}–${wellbeing.sleepEnd}). Ajuste o horário ou o sono.`
           : apiError.kind === "validation"
@@ -272,15 +338,44 @@ function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences |
 
     setSavedKeys(saved);
     setFailures(found);
-    setProgress(undefined);
 
     if (fatal || Object.keys(found).length > 0) {
       setSubmitError(fatal);
       setSubmitting(false);
+      setProgress(undefined);
       return;
     }
 
-    router.push("/");
+    // 3) Arquivos opcionais em fila — falha em algum upload não bloqueia a entrada no dashboard.
+    const pendingFiles = attachments.filter((file) => !uploadedFilenamesRef.current.has(file.name));
+    const uploadedNames: string[] = Array.from(uploadedFilenamesRef.current);
+    const failedUploads: string[] = [];
+
+    for (const [index, file] of pendingFiles.entries()) {
+      setProgress(`Enviando arquivos (${index + 1} de ${pendingFiles.length})…`);
+      try {
+        const result = await api.documents.upload(file);
+        const savedName = result.filename || file.name;
+        uploadedFilenamesRef.current.add(file.name);
+        if (!uploadedNames.includes(savedName)) {
+          uploadedNames.push(savedName);
+        }
+      } catch {
+        failedUploads.push(file.name);
+      }
+    }
+
+    if (uploadedNames.length > 0) {
+      saveOnboardingUploadedFiles(uploadedNames);
+    }
+    if (failedUploads.length > 0) {
+      saveOnboardingUploadWarnings(failedUploads);
+    }
+
+    // 4) Consolida a sessão, limpa o rascunho e navega para o dashboard.
+    completedRef.current = true;
+    setProgress(undefined);
+    onComplete(activeSession);
   }
 
   const isLast = step.id === "review";
@@ -288,6 +383,28 @@ function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences |
 
   return (
     <>
+      {stepIndex === 0 && !sessionRevokedNotice && sessionExpiredNotice ? (
+        <Alert variant="warning">
+          <Info aria-hidden />
+          <AlertTitle>Sessão anterior não encontrada</AlertTitle>
+          <AlertDescription className="flex flex-col gap-2">
+            <span>
+              Sua sessão anterior neste navegador expirou ou foi reiniciada. Configure sua rotina
+              abaixo para iniciar uma nova sessão salva por até 30 dias.
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="w-fit"
+              onClick={clearSessionExpiredNotice}
+            >
+              Entendi
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       <header className="flex flex-col gap-1">
         <h1 className="text-2xl font-semibold lg:text-3xl">
           {hadSessionAtStart ? "Ajustar rotina" : "Configurar rotina"}
@@ -324,10 +441,13 @@ function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences |
                     done && "hover:text-foreground",
                   )}
                 >
-                  {done ? <Check aria-hidden className="mt-px hidden size-3.5 shrink-0 sm:block" /> : null}
+                  {done ? (
+                    <Check aria-hidden className="mt-px hidden size-3.5 shrink-0 sm:block" />
+                  ) : null}
                   <span className="min-w-0 truncate">
                     <span className="sr-only">
-                      Etapa {index + 1}{done ? " (concluída)" : ""}:{" "}
+                      Etapa {index + 1}
+                      {done ? " (concluída)" : ""}:{" "}
                     </span>
                     {s.short}
                   </span>
@@ -358,7 +478,10 @@ function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences |
             consent={consent}
             onConsentChange={(value) => {
               setConsent(value);
-              if (value) setConsentError(undefined);
+              if (value) {
+                setConsentError(undefined);
+                if (sessionExpiredNotice) clearSessionExpiredNotice();
+              }
             }}
             error={consentError}
           />
@@ -369,10 +492,27 @@ function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences |
             draft={wellbeing}
             onChange={(patch) => {
               const merged = { ...wellbeing, ...patch };
+              const sleepChanged =
+                patch.sleepStart !== undefined || patch.sleepEnd !== undefined;
+              const nextConfirmed = sleepChanged ? false : overloadConfirmed;
+              if (sleepChanged) setOverloadConfirmed(false);
               setWellbeing(merged);
-              if (hasErrors(wellbeingErrors)) setWellbeingErrors(validateWellbeing(merged));
+              if (hasErrors(wellbeingErrors)) {
+                setWellbeingErrors(
+                  validateWellbeing(merged, { overloadConfirmed: nextConfirmed }),
+                );
+              }
             }}
             errors={wellbeingErrors}
+            overloadConfirmed={overloadConfirmed}
+            onOverloadConfirmedChange={(checked) => {
+              setOverloadConfirmed(checked);
+              if (hasErrors(wellbeingErrors)) {
+                setWellbeingErrors(
+                  validateWellbeing(wellbeing, { overloadConfirmed: checked }),
+                );
+              }
+            }}
           />
         ) : null}
 
@@ -397,6 +537,8 @@ function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences |
                 setEditing(draft);
                 setStepError(undefined);
               }}
+              attachments={attachments}
+              onAttachmentsChange={setAttachments}
             />
           </>
         ) : null}
@@ -423,8 +565,8 @@ function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences |
                       ))}
                   </ul>
                   <p>
-                    Sua sessão e os demais itens já foram salvos. Corrija e confirme de novo: só o que
-                    falta será enviado.
+                    Sua sessão e os demais itens já foram salvos. Corrija e confirme de novo: só o
+                    que falta será enviado.
                   </p>
                   <div className="flex flex-col gap-2 sm:flex-row">
                     <Button type="button" variant="outline" onClick={() => goTo("commitments")}>
@@ -468,6 +610,7 @@ function OnboardingWizard({ initialPrefs }: { initialPrefs: SessionPreferences |
               consent={consent}
               wellbeing={wellbeing}
               commitments={commitments}
+              attachments={attachments}
               savedKeys={savedKeys}
               weekLabel={weekLabel}
               onGoTo={goTo}
