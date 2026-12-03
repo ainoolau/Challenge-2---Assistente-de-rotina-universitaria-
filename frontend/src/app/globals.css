@@ -13,7 +13,7 @@
 @import "../styles/tokens.css";
 
 /* O tema escuro é ativado pela classe `.dark` no <html> (mesma convenção de tokens.css). */
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:is(.dark, .dark *));
 
 /*
  * `inline` faz os utilitários usarem diretamente `var(--token)`, garantindo que a troca
@@ -114,6 +114,31 @@
     @apply bg-background text-foreground;
     min-height: 100dvh;
     overflow-x: clip;
+  }
+
+  /* Alvos interativos sem atraso de double-tap zoom no mobile */
+  :where(a, button, input, select, textarea, summary, [role="button"], [role="radio"], [role="tab"]) {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Evita bounce elástico apenas em ponteiros finos (desktop), preservando pull-to-refresh mobile */
+  @media (pointer: fine) {
+    html {
+      overscroll-behavior: none;
+    }
+  }
+
+  /* Garante que o cabeçalho fixo nunca cubra âncoras ou cabeçalhos focados */
+  :where(h1, h2, h3, [id]) {
+    scroll-margin-top: 5rem;
+  }
+
+  /* Contraste explícito em <option> nativos no modo escuro (Windows Chrome/Edge) */
+  select option,
+  select optgroup {
+    background-color: var(--popover);
+    color: var(--popover-foreground);
   }
 
   /* Foco visível acessível (WCAG AA) em todos os controles interativos */

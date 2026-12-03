@@ -6,9 +6,11 @@ import {
   ChevronDown,
   FileText,
   Info,
+  Loader2,
   MessageSquareText,
   ShieldCheck,
   Target,
+  X,
 } from "lucide-react";
 import Link from "next/link";
 import {
@@ -21,6 +23,7 @@ import {
   type KeyboardEvent,
 } from "react";
 
+import { ONBOARDING_UPLOADED_FILES_KEY } from "@/components/features/onboarding/onboarding-model";
 import {
   addDaysToKey,
   buildPlanningHorizon,
@@ -46,7 +49,12 @@ import type {
 } from "@/types/api";
 
 import { ChatCitations } from "./chat-citations";
-import { ChatDocuments } from "./chat-documents";
+import {
+  ChatComposerMediaActions,
+  ChatDocuments,
+  ChatDocumentsStatus,
+  useChatDocuments,
+} from "./chat-documents";
 import { ChatImportProposal } from "./chat-import-proposal";
 import { ChatProposal } from "./chat-proposal";
 
@@ -68,11 +76,55 @@ const PRIVATE_SUGGESTIONS = [
   "Organize minhas metas de estudo desta semana",
 ];
 
+const PRE_LLM_THRESHOLD_GAP = "Evidência abaixo do limiar pré-LLM";
+
 function formatGapLabel(item: string): string {
-  if (item === "Evidência abaixo do limiar pré-LLM") {
+  if (item === PRE_LLM_THRESHOLD_GAP) {
     return "Os documentos disponíveis não tiveram correspondência suficiente para responder com segurança.";
   }
   return item;
+}
+
+function isRedundantAbstentionNote(item: string): boolean {
+  const normalized = item.trim().toLowerCase();
+  return (
+    item === PRE_LLM_THRESHOLD_GAP ||
+    normalized.includes("evidência abaixo do limiar") ||
+    normalized.includes("evidencias insuficientes") ||
+    normalized.includes("evidências insuficientes") ||
+    normalized.includes("não encontrei informações suficientes")
+  );
+}
+
+function readOnboardingUploadedFiles(): string[] {
+  try {
+    if (typeof window === "undefined") return [];
+    const raw = window.sessionStorage.getItem(ONBOARDING_UPLOADED_FILES_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is string => typeof item === "string" && item.trim().length > 0,
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeOnboardingUploadedFiles(filenames: string[]): void {
+  try {
+    if (typeof window === "undefined") return;
+    if (filenames.length === 0) {
+      window.sessionStorage.removeItem(ONBOARDING_UPLOADED_FILES_KEY);
+    } else {
+      window.sessionStorage.setItem(
+        ONBOARDING_UPLOADED_FILES_KEY,
+        JSON.stringify(filenames),
+      );
+    }
+  } catch {
+    // Ignora falhas de storage em modo privado/restrito.
+  }
 }
 
 /**
@@ -103,6 +155,7 @@ function formatAssistantText(
 const SAFE_FAILURE =
   "Nenhuma resposta foi inventada e nenhuma alteração foi feita na sua agenda.";
 const MAX_QUESTION_LENGTH = 4000;
+const CHAR_COUNT_VISIBLE_THRESHOLD = Math.floor(MAX_QUESTION_LENGTH * 0.8);
 
 const QUESTION_START_RE =
   /^\s*(qual|quais|quando|como|onde|por\s+que|porque|quanto|quantos|quantas|confere|conferir|o\s+que)\b/i;
@@ -188,6 +241,16 @@ function ChatMessage({
   const limitations = response?.limitations ?? [];
   const gaps = response?.gaps ?? [];
   const conflicts = response?.input_conflicts ?? [];
+  const visibleGaps = abstained
+    ? gaps.filter((item) => !isRedundantAbstentionNote(item))
+    : gaps;
+  const visibleLimitations = abstained
+    ? limitations.filter((item) => !isRedundantAbstentionNote(item))
+    : limitations;
+  const hasDetailNotes =
+    visibleGaps.length > 0 ||
+    visibleLimitations.length > 0 ||
+    conflicts.length > 0;
   const canOfferDirectPlan =
     isAssistant &&
     abstained &&
@@ -228,7 +291,7 @@ function ChatMessage({
           <div className="mt-2.5 space-y-2 border-t pt-2 text-xs text-muted-foreground">
             <p>
               {scope === "private" && documentsCount === 0
-                ? "Você ainda não enviou arquivos pessoais. Envie um PDF, foto nítida de grade ou áudio em Arquivos, ou consulte o Acervo Demo."
+                ? "Você ainda não enviou arquivos pessoais. Anexe um PDF, foto nítida de grade ou áudio na barra abaixo, ou consulte o Acervo Demo."
                 : "O Vezo não é um chat genérico: ele responde apenas com base nos documentos disponíveis, na sua agenda e nas suas metas de estudo."}
             </p>
             <div className="flex flex-wrap gap-1.5">
@@ -291,20 +354,20 @@ function ChatMessage({
       {isAssistant && (
         <div className="w-full space-y-2">
           <ChatCitations citations={message.citations} />
-          {(limitations.length > 0 || gaps.length > 0 || conflicts.length > 0) && (
+          {hasDetailNotes && (
             <details className="group rounded-lg border border-warning bg-warning-subtle px-3 py-1 text-sm text-warning-subtle-foreground">
               <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 font-medium [&::-webkit-details-marker]:hidden">
                 <span>Lacunas, limitações e conflitos</span>
                 <ChevronDown
                   aria-hidden
-                  className="size-4 shrink-0 transition-transform group-open:rotate-180"
+                  className="size-4 shrink-0 transition-transform motion-reduce:transition-none group-open:rotate-180"
                 />
               </summary>
               <ul className="mt-1 mb-2 list-disc space-y-1 pl-5">
-                {gaps.map((item, index) => (
+                {visibleGaps.map((item, index) => (
                   <li key={`gap-${index}`}>{formatGapLabel(item)}</li>
                 ))}
-                {limitations.map((item, index) => (
+                {visibleLimitations.map((item, index) => (
                   <li key={`lim-${index}`}>{item}</li>
                 ))}
                 {conflicts.map((item, index) => (
@@ -361,6 +424,9 @@ function AuthenticatedChat({
   const scopeTouchedRef = useRef(false);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [docsTick, setDocsTick] = useState(0);
+  const [onboardingFiles, setOnboardingFiles] = useState<string[]>(() =>
+    readOnboardingUploadedFiles(),
+  );
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -375,7 +441,7 @@ function AuthenticatedChat({
   const [sendError, setSendError] = useState<string | null>(null);
   const [retryQuestion, setRetryQuestion] = useState<string | null>(null);
   const [stage, setStage] = useState(0);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const logRef = useRef<HTMLDivElement>(null);
   const inFlight = useRef(false);
   const localMsgSeq = useRef(0);
 
@@ -443,6 +509,18 @@ function AuthenticatedChat({
     setScope(next);
   }, []);
 
+  const handleDocumentsUpdated = useCallback(() => {
+    setDocsTick((count) => count + 1);
+  }, []);
+
+  const docsController = useChatDocuments({
+    onScopeChange: handleScopeChange,
+    documents,
+    onUploaded: handleDocumentsUpdated,
+    onSessionExpired,
+    disabled: pending,
+  });
+
   useEffect(() => {
     const controller = new AbortController();
     api.documents
@@ -453,6 +531,15 @@ function AuthenticatedChat({
         if (!scopeTouchedRef.current && list.length > 0) {
           setScope("private");
         }
+        const availableNames = new Set(list.map((doc) => doc.filename));
+        setOnboardingFiles((prev) => {
+          if (prev.length === 0) return prev;
+          const remaining = prev.filter((name) => availableNames.has(name));
+          if (remaining.length !== prev.length) {
+            writeOnboardingUploadedFiles(remaining);
+          }
+          return remaining;
+        });
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
@@ -485,8 +572,33 @@ function AuthenticatedChat({
   }, [pending]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const container = logRef.current;
+    if (!container) return;
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    container.scrollTo({
+      top: container.scrollHeight,
+      behavior: prefersReducedMotion ? "auto" : "smooth",
+    });
   }, [messages, pending]);
+
+  async function handleExtractOnboardingFile(filename: string) {
+    handleScopeChange("private");
+    const extracted = await docsController.extractSchedule(filename);
+    if (extracted) {
+      setOnboardingFiles((prev) => {
+        const next = prev.filter((name) => name !== filename);
+        writeOnboardingUploadedFiles(next);
+        return next;
+      });
+    }
+  }
+
+  function handleDismissOnboardingShortcut() {
+    setOnboardingFiles([]);
+    writeOnboardingUploadedFiles([]);
+  }
 
   async function send(value: string, options?: { skipGoalCheck?: boolean }) {
     const normalized = value.trim();
@@ -673,30 +785,83 @@ function AuthenticatedChat({
 
   const valid =
     question.trim().length >= 5 && question.trim().length <= MAX_QUESTION_LENGTH;
+  const showCharCount = question.length >= CHAR_COUNT_VISIBLE_THRESHOLD;
   const stages = ["Pesquisando documentos", "Planejando", "Validando"];
   const activeSuggestions =
     scope === "private" ? PRIVATE_SUGGESTIONS : DEMO_SUGGESTIONS;
+  const primaryOnboardingFile = onboardingFiles[0] ?? null;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2.5 lg:gap-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-2.5 lg:gap-3">
       <ChatDocuments
         scope={scope}
         onScopeChange={handleScopeChange}
         documents={documents}
-        onUploaded={() => setDocsTick((count) => count + 1)}
+        controller={docsController}
         onSessionExpired={onSessionExpired}
         timeZone={timeZone}
-        disabled={pending}
       />
-      <p className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-        <Target aria-hidden className="size-3.5 shrink-0" />
-        {goals.length > 0
-          ? `${goals.length} ${goals.length === 1 ? "meta conectada" : "metas conectadas"} para planejamento`
-          : "Sem metas cadastradas para planejamento"}
-      </p>
+      {primaryOnboardingFile && (
+        <div
+          role="region"
+          aria-label="Atalho para arquivo enviado no onboarding"
+          className="flex shrink-0 items-center justify-between gap-1.5 rounded-lg border border-border bg-accent/40 px-2 py-1 text-xs"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={docsController.busy}
+              onClick={() => void handleExtractOnboardingFile(primaryOnboardingFile)}
+              className="h-auto min-h-11 min-w-0 flex-1 justify-start gap-1.5 px-1.5 py-1 text-left text-xs font-medium text-foreground hover:bg-accent sm:min-h-9"
+            >
+              {docsController.extractingFile === primaryOnboardingFile ? (
+                <Loader2
+                  aria-hidden
+                  className="size-3.5 shrink-0 animate-spin text-primary motion-reduce:animate-none"
+                />
+              ) : (
+                <CalendarPlus aria-hidden className="size-3.5 shrink-0 text-primary" />
+              )}
+              <span title={primaryOnboardingFile} className="truncate">
+                {docsController.extractingFile === primaryOnboardingFile
+                  ? `Extraindo horários de ${primaryOnboardingFile}…`
+                  : `Extrair horários de ${primaryOnboardingFile}`}
+              </span>
+            </Button>
+            {onboardingFiles.length > 1 && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={docsController.recording}
+                onClick={() => {
+                  handleScopeChange("private");
+                  docsController.openManager();
+                }}
+                className="shrink-0"
+                aria-label={`Ver mais ${onboardingFiles.length - 1} arquivos enviados no onboarding`}
+              >
+                +{onboardingFiles.length - 1}
+              </Button>
+            )}
+          </div>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            onClick={handleDismissOnboardingShortcut}
+            aria-label="Fechar atalho de extração"
+            className="shrink-0 text-muted-foreground hover:text-foreground"
+          >
+            <X aria-hidden className="size-3.5" />
+          </Button>
+        </div>
+      )}
       {historyLoading && <PageSkeleton label="Carregando conversa…" />}
       {historyError && (
-        <Alert variant="destructive">
+        <Alert variant="destructive" className="shrink-0">
           <AlertTitle>Não foi possível carregar o histórico</AlertTitle>
           <AlertDescription>{historyError}</AlertDescription>
           <Button
@@ -711,10 +876,11 @@ function AuthenticatedChat({
         </Alert>
       )}
       <div
+        ref={logRef}
         role="log"
         aria-live="polite"
         aria-label="Mensagens do chat"
-        className="flex min-h-32 flex-1 flex-col gap-4 overflow-y-auto rounded-lg border bg-muted/30 p-3 lg:max-h-[58dvh] lg:min-h-48 lg:gap-5"
+        className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain rounded-lg border bg-muted/30 p-3"
       >
         {!historyLoading && messages.length === 0 && !historyError && (
           <div className="my-auto flex flex-col gap-3">
@@ -789,14 +955,16 @@ function AuthenticatedChat({
             role="status"
             className="flex items-center gap-2 text-sm text-muted-foreground"
           >
-            <span className="size-2 animate-pulse rounded-full bg-primary" />
+            <span
+              aria-hidden="true"
+              className="size-2 animate-pulse rounded-full bg-primary motion-reduce:animate-none"
+            />
             {stages[stage]}…
           </div>
         )}
-        <div ref={bottomRef} />
       </div>
       {noGoalsQuestion && (
-        <Alert variant="warning">
+        <Alert variant="warning" className="shrink-0">
           <AlertTitle>Cadastre ao menos uma meta para planejar</AlertTitle>
           <AlertDescription className="space-y-2">
             <p>
@@ -821,7 +989,7 @@ function AuthenticatedChat({
         </Alert>
       )}
       {sendError && (
-        <Alert variant="destructive">
+        <Alert variant="destructive" className="shrink-0">
           <AlertTitle>Não foi possível concluir a pergunta</AlertTitle>
           <AlertDescription>{sendError}</AlertDescription>
           {retryQuestion && (
@@ -838,13 +1006,16 @@ function AuthenticatedChat({
           )}
         </Alert>
       )}
-      <form onSubmit={submit} className="shrink-0 space-y-1.5 lg:space-y-2">
-        <label htmlFor="vezo-chat-input" className="sr-only text-sm font-medium sm:not-sr-only">
+      <ChatDocumentsStatus controller={docsController} />
+      <form onSubmit={submit} className="shrink-0 space-y-1">
+        <label htmlFor="vezo-chat-input" className="sr-only">
           Sua pergunta
         </label>
-        <div className="flex items-end gap-2 rounded-lg border bg-card p-1.5 sm:p-2">
+        <div className="rounded-xl border bg-card p-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50">
           <textarea
             id="vezo-chat-input"
+            name="question"
+            autoComplete="off"
             value={question}
             onChange={(event) => {
               setQuestion(event.target.value);
@@ -860,43 +1031,75 @@ function AuthenticatedChat({
                 : "Pergunte sobre o Acervo Demo, ajuste a agenda ou planeje estudos…"
             }
             aria-describedby="vezo-chat-hint"
-            className="min-h-11 min-w-0 flex-1 resize-y bg-transparent p-1.5 text-base outline-none placeholder:text-muted-foreground sm:min-h-16 sm:p-2"
+            className="max-h-36 min-h-11 w-full resize-none bg-transparent px-2 pt-1.5 pb-1 text-base outline-none placeholder:text-muted-foreground sm:text-sm"
           />
-          <Button
-            type="submit"
-            size="icon"
-            disabled={!valid || pending || historyLoading}
-            aria-label="Enviar pergunta"
-          >
-            <ArrowUp aria-hidden />
-          </Button>
+          <div className="flex items-center justify-between gap-2 px-1 pt-0.5">
+            <ChatComposerMediaActions controller={docsController} />
+            <div className="flex items-center gap-2">
+              {question.trim().length > 0 && question.trim().length < 5 && (
+                <span aria-live="polite" className="text-xs text-muted-foreground">
+                  Mínimo de 5 caracteres
+                </span>
+              )}
+              {showCharCount && (
+                <span
+                  className={cn(
+                    "text-xs tabular-nums",
+                    question.length >= MAX_QUESTION_LENGTH
+                      ? "font-medium text-destructive"
+                      : "text-muted-foreground",
+                  )}
+                >
+                  {question.length}/{MAX_QUESTION_LENGTH}
+                </span>
+              )}
+              <Button
+                type="submit"
+                size="icon-sm"
+                disabled={!valid || pending || historyLoading}
+                aria-label={pending ? "Enviando pergunta…" : "Enviar pergunta"}
+              >
+                {pending ? (
+                  <Loader2 aria-hidden className="animate-spin motion-reduce:animate-none" />
+                ) : (
+                  <ArrowUp aria-hidden />
+                )}
+              </Button>
+            </div>
+          </div>
         </div>
-        <p id="vezo-chat-hint" className="hidden text-xs text-muted-foreground sm:block">
-          Enter para enviar · Shift+Enter para nova linha · {question.length}/
-          {MAX_QUESTION_LENGTH} caracteres (mínimo 5)
+        <p id="vezo-chat-hint" className="sr-only">
+          Pressione Enter para enviar ou Shift+Enter para nova linha. Mínimo de 5 caracteres.
         </p>
       </form>
     </div>
   );
 }
 
-export function ChatPanel({ className }: { className?: string }) {
+export function ChatPanel({
+  className,
+  headingAs = "h2",
+}: {
+  className?: string;
+  headingAs?: "h1" | "h2";
+}) {
   const { state, refresh } = useSession();
   const handleSessionExpired = useCallback(() => {
     void refresh();
   }, [refresh]);
+  const Heading = headingAs;
 
   return (
     <section
       aria-labelledby="chat-titulo"
-      className={cn("flex min-w-0 flex-col gap-2.5 lg:gap-4", className)}
+      className={cn("flex min-h-0 min-w-0 flex-col gap-2.5 lg:gap-3", className)}
     >
-      <header className="flex shrink-0 flex-col gap-0.5 lg:gap-1">
-        <h2 id="chat-titulo" className="text-lg font-semibold sm:text-xl">
+      <header className="flex shrink-0 flex-col gap-0.5">
+        <Heading id="chat-titulo" className="text-lg font-semibold text-balance sm:text-xl">
           Assistente Vezo
-        </h2>
+        </Heading>
         <p className="text-xs text-muted-foreground sm:text-sm">
-          Responde com fontes dos documentos e organiza sua rotina — sempre com sua confirmação.
+          Responde com fontes dos documentos e organiza sua rotina com sua confirmação.
         </p>
       </header>
       {state.status === "loading" && <PageSkeleton label="Verificando sessão…" />}

@@ -1,11 +1,13 @@
 "use client";
 
+import { Moon, Sun } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 
 import { VezoLogo } from "@/components/brand/vezo-logo";
 import { useSession } from "@/components/providers/session-provider";
+import { useTheme } from "@/components/providers/theme-provider";
 import { ConnectionBanner } from "@/components/states/connection-banner";
 import { cn } from "@/lib/utils";
 
@@ -21,14 +23,17 @@ import { NAV_ITEMS, isActive } from "./nav-items";
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const { state } = useSession();
+  const { resolvedTheme, toggleTheme } = useTheme();
   const showNav =
     state.status === "authenticated" && state.session.preferences.consent_accepted;
+  const themeToggleLabel =
+    resolvedTheme === "dark" ? "Alternar para modo claro" : "Alternar para modo escuro";
 
   return (
     <div className="flex min-h-dvh flex-col overflow-x-clip">
       <a
         href="#conteudo"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-card focus:px-4 focus:py-3"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-card focus:px-4 focus:py-3 focus:text-foreground focus:shadow-md focus:ring-2 focus:ring-ring"
       >
         Pular para o conteúdo
       </a>
@@ -43,32 +48,45 @@ export function AppShell({ children }: { children: ReactNode }) {
             <VezoLogo />
           </Link>
 
-          {showNav ? (
-            <nav aria-label="Navegação principal" className="hidden lg:block">
-              <ul className="flex items-center gap-1">
-                {NAV_ITEMS.map((item) => {
-                  const active = isActive(pathname, item.href);
-                  return (
-                    <li key={item.href}>
-                      <Link
-                        href={item.href}
-                        aria-current={active ? "page" : undefined}
-                        className={cn(
-                          "inline-flex h-11 items-center gap-2 rounded-lg px-4 text-sm font-medium transition-colors",
-                          active
-                            ? "bg-accent text-accent-foreground"
-                            : "text-muted-foreground hover:bg-muted hover:text-foreground",
-                        )}
-                      >
-                        <item.icon aria-hidden className="size-4" />
-                        {item.label}
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-            </nav>
-          ) : null}
+          <div className="flex items-center gap-2">
+            {showNav ? (
+              <nav aria-label="Navegação principal" className="hidden lg:block">
+                <ul className="flex items-center gap-1">
+                  {NAV_ITEMS.map((item) => {
+                    const active = isActive(pathname, item.href);
+                    return (
+                      <li key={item.href}>
+                        <Link
+                          href={item.href}
+                          aria-current={active ? "page" : undefined}
+                          className={cn(
+                            "inline-flex h-11 items-center gap-2 rounded-lg px-4 text-sm font-medium transition-colors",
+                            active
+                              ? "bg-accent text-accent-foreground"
+                              : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                          )}
+                        >
+                          <item.icon aria-hidden className="size-4" />
+                          {item.label}
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </nav>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={themeToggleLabel}
+              title={themeToggleLabel}
+              className="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <Moon aria-hidden className="size-5 dark:hidden" />
+              <Sun aria-hidden className="hidden size-5 dark:block" />
+            </button>
+          </div>
         </div>
       </header>
 

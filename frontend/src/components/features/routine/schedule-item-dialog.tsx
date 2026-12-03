@@ -1,8 +1,8 @@
 "use client";
 
-import { AlertTriangle, Lock, ShieldAlert, Trash2 } from "lucide-react";
+import { AlertTriangle, Loader2, Lock, Repeat, ShieldAlert, Trash2 } from "lucide-react";
 import Link from "next/link";
-import { useId, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent, type KeyboardEvent } from "react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -18,20 +18,39 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { TimePickerField } from "@/components/ui/time-picker-field";
 import { ApiError, api, isApiError } from "@/lib/api";
+import { cn } from "@/lib/utils";
 import type {
+  RecurrenceDayEntry,
   ScheduleItemKind,
   ScheduleItemResponse,
   ScheduleModality,
+  ScheduleMutationScope,
+  ScheduleRuleCreate,
   SessionPreferences,
+  WeekdayCode,
 } from "@/types/api";
 
+import {
+  WEEKDAYS,
+  weekdayCodeFromIndex,
+  type CommitmentDayOverride,
+  type CommitmentDayOverrides,
+} from "../onboarding/onboarding-model";
+import {
+  FlexibleDaysOverrideSection,
+  RecurrencePeriodField,
+  WeekdayToggleGrid,
+} from "./recurrence-fields";
 import {
   EDITABLE_KINDS,
   KIND_LABELS,
   MODALITY_LABELS,
   MODALITY_OPTIONS,
+  addDaysToKey,
   buildZonedIso,
   classifyConflictError,
+  dateKeyToWeekdayIndex,
+  formatDayHeader,
   isoToDateKey,
   toLocalTimeHHMM,
 } from "./schedule-utils";
@@ -54,6 +73,9 @@ interface ScheduleItemDialogProps {
 }
 
 type PendingForceAction = "update" | "delete" | null;
+type CreateMode = "once" | "weekly";
+
+const toApiTime = (hhmm: string) => (hhmm.length === 5 ? `${hhmm}:00` : hhmm.slice(0, 8));
 
 export function ScheduleItemDialog({
   open,
@@ -91,6 +113,14 @@ function ScheduleItemDialogBody({
   onSaved,
 }: Omit<ScheduleItemDialogProps, "open" | "onOpenChange"> & { onClose: () => void }) {
   const formId = useId();
+  const isEditing = Boolean(editingItem);
+  const isRecurringItem = Boolean(editingItem?.is_recurring);
+
+  // Modo criação: "Data única" vs "Toda semana"
+  const [createMode, setCreateMode] = useState<CreateMode>("once");
+  // Modo edição/remoção de item recorrente: "Só este dia" vs "Toda a série"
+  const [recurringScope, setRecurringScope] = useState<ScheduleMutationScope>("occurrence");
+
   const [label, setLabel] = useState(editingItem?.label ?? "");
   const [kind, setKind] = useState<Exclude<ScheduleItemKind, "sleep">>(
     editingItem
@@ -114,7 +144,9 @@ function ScheduleItemDialogBody({
       ? toLocalTimeHHMM(editingItem.end, preferences.timezone)
       : initialDraft.endTime,
   );
-  const [fixed, setFixed] = useState(editingItem ? editingItem.fixed : (initialDraft.fixed ?? true));
+  const [fixed, setFixed] = useState(
+    editingItem ? editingItem.fixed : (initialDraft.fixed ?? true),
+  );
   const [modality, setModality] = useState<ScheduleModality>(
     editingItem?.modality ?? "presencial",
   );
@@ -126,33 +158,156 @@ function ScheduleItemDialogBody({
     editingItem ? String(editingItem.buffer_after_minutes) : "0",
   );
 
+  // Estado exclusivo de recorrência semanal (modo criação)
+  const [weekdays, setWeekdays] = useState<number[]>(() =>
+    initialDraft.dateKey ? [dateKeyToWeekdayIndex(initialDraft.dateKey)] : [],
+  );
+  const [durationWeeks, setDurationWeeks] = useState<number | null>(null);
+  const [untilDate, setUntilDate] = useState<string | null>(null);
+  const [hasFlexibleDays, setHasFlexibleDays] = useState(false);
+  const [dayOverrides, setDayOverrides] = useState<CommitmentDayOverrides>({});
+
   const [submitting, setSubmitting] = useState(false);
   const [apiError, setApiError] = useState<ApiError | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [pendingForce, setPendingForce] = useState<PendingForceAction>(null);
 
+  const defaultDayOverride: CommitmentDayOverride = {
+    startTime,
+    endTime,
+    modality,
+    commuteBeforeMinutes: modality === "remoto" ? 0 : Number(bufferBefore) || 0,
+    commuteAfterMinutes: modality === "remoto" ? 0 : Number(bufferAfter) || 0,
+  };
+
+  function toggleWeekday(dayIndex: number) {
+    setWeekdays((prev) => {
+      const next = prev.includes(dayIndex)
+        ? prev.filter((d) => d !== dayIndex)
+        : [...prev, dayIndex].sort((a, b) => a - b);
+      if (next.length < 2) {
+        setHasFlexibleDays(false);
+      }
+      return next;
+    });
+  }
+
+  function handleToggleFlexibleDays(checked: boolean) {
+    setHasFlexibleDays(checked);
+  }
+
+  function handleChangeOverride(code: WeekdayCode, next: CommitmentDayOverride) {
+    setDayOverrides((cur) => ({ ...cur, [code]: next }));
+  }
+
   function validateLocally(): string | null {
     if (!label.trim()) return "Informe um título para o compromisso.";
-    if (!dateKey) return "Selecione a data do compromisso.";
+
+    if (!isEditing && createMode === "weekly") {
+      if (weekdays.length === 0) return "Selecione pelo menos um dia da semana.";
+      if (untilDate !== null) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(untilDate)) {
+          return "Escolha uma data final válida para a repetição.";
+        }
+        if (dateKey && untilDate < dateKey) {
+          return "A data final deve ser igual ou posterior à data inicial.";
+        }
+      }
+    } else if (!dateKey) {
+      return "Selecione a data do compromisso.";
+    }
+
     if (!startTime || !endTime) return "Informe o horário de início e término.";
     if (endTime <= startTime) {
       return "O horário de término deve ser posterior ao horário de início.";
     }
-    const before = Number(bufferBefore);
-    const after = Number(bufferAfter);
+    const before = modality === "remoto" ? 0 : Number(bufferBefore);
+    const after = modality === "remoto" ? 0 : Number(bufferAfter);
     if (Number.isNaN(before) || before < 0 || before > 180) {
-      return "O tempo livre antes deve estar entre 0 e 180 minutos.";
+      return "O deslocamento de ida deve estar entre 0 e 180 minutos.";
     }
     if (Number.isNaN(after) || after < 0 || after > 180) {
-      return "O tempo livre depois deve estar entre 0 e 180 minutos.";
+      return "O deslocamento de volta deve estar entre 0 e 180 minutos.";
     }
+
+    if (!isEditing && createMode === "weekly" && hasFlexibleDays && weekdays.length >= 2) {
+      for (const wd of [...weekdays].sort((a, b) => a - b)) {
+        const dayInfo = WEEKDAYS[wd];
+        if (!dayInfo) continue;
+        const entry = dayOverrides[dayInfo.code] ?? defaultDayOverride;
+        if (!entry.startTime || !entry.endTime) {
+          return `${dayInfo.short}: informe o horário de início e término.`;
+        }
+        if (entry.endTime <= entry.startTime) {
+          return `${dayInfo.short}: o término deve ser posterior ao início.`;
+        }
+        const entryBefore = entry.modality === "remoto" ? 0 : entry.commuteBeforeMinutes;
+        const entryAfter = entry.modality === "remoto" ? 0 : entry.commuteAfterMinutes;
+        if (
+          Number.isNaN(entryBefore) ||
+          entryBefore < 0 ||
+          entryBefore > 180 ||
+          Number.isNaN(entryAfter) ||
+          entryAfter < 0 ||
+          entryAfter > 180
+        ) {
+          return `${dayInfo.short}: deslocamento deve estar entre 0 e 180 minutos.`;
+        }
+      }
+    }
+
     return null;
+  }
+
+  function buildRulePayload(): ScheduleRuleCreate {
+    const sorted = Array.from(new Set(weekdays)).sort((a, b) => a - b);
+    const day_entries: RecurrenceDayEntry[] = [];
+    for (const wd of sorted) {
+      const code = weekdayCodeFromIndex(wd);
+      if (!code) continue;
+      const entry = hasFlexibleDays && dayOverrides[code] ? dayOverrides[code] : defaultDayOverride;
+      day_entries.push({
+        weekday: code,
+        start_time: toApiTime(entry.startTime),
+        end_time: toApiTime(entry.endTime),
+        modality: entry.modality,
+        buffer_before_minutes: entry.modality === "remoto" ? 0 : entry.commuteBeforeMinutes,
+        buffer_after_minutes: entry.modality === "remoto" ? 0 : entry.commuteAfterMinutes,
+      });
+    }
+
+    const startDate = dateKey || initialDraft.dateKey;
+    let resolvedUntil: string | null = null;
+    if (untilDate) {
+      resolvedUntil = untilDate;
+    } else if (durationWeeks !== null && durationWeeks > 0 && startDate) {
+      resolvedUntil = addDaysToKey(startDate, durationWeeks * 7 - 1);
+    }
+
+    return {
+      label: label.trim(),
+      kind,
+      fixed,
+      allow_overlap: allowOverlap,
+      start_date: startDate || null,
+      until_date: resolvedUntil,
+      day_entries,
+    };
   }
 
   async function submitSave(forceFixed: boolean) {
     const validationMsg = validateLocally();
     if (validationMsg) {
       setLocalError(validationMsg);
+      if (!label.trim()) {
+        document.getElementById(`${formId}-label`)?.focus();
+      } else if (!dateKey && (isEditing || createMode === "once")) {
+        document.getElementById(`${formId}-date`)?.focus();
+      } else if (!startTime) {
+        document.getElementById(`${formId}-start`)?.focus();
+      } else if (!endTime || endTime <= startTime) {
+        document.getElementById(`${formId}-end`)?.focus();
+      }
       return;
     }
 
@@ -160,25 +315,46 @@ function ScheduleItemDialogBody({
     setApiError(null);
     setSubmitting(true);
 
-    const payload = {
-      label: label.trim(),
-      kind,
-      start: buildZonedIso(dateKey, startTime, preferences.timezone),
-      end: buildZonedIso(dateKey, endTime, preferences.timezone),
-      fixed,
-      modality,
-      allow_overlap: allowOverlap,
-      buffer_before_minutes: Number(bufferBefore) || 0,
-      buffer_after_minutes: Number(bufferAfter) || 0,
-    };
-
     try {
       if (editingItem) {
-        await api.schedule.update(editingItem.item_id, payload, { forceFixed });
-        onSaved(`Compromisso "${payload.label}" atualizado.`);
+        const payload = {
+          label: label.trim(),
+          kind,
+          start: buildZonedIso(dateKey, startTime, preferences.timezone),
+          end: buildZonedIso(dateKey, endTime, preferences.timezone),
+          fixed,
+          modality,
+          allow_overlap: allowOverlap,
+          buffer_before_minutes: modality === "remoto" ? 0 : Number(bufferBefore) || 0,
+          buffer_after_minutes: modality === "remoto" ? 0 : Number(bufferAfter) || 0,
+        };
+        const scope = isRecurringItem ? recurringScope : undefined;
+        await api.schedule.update(editingItem.item_id, payload, { forceFixed, scope });
+        const msg =
+          isRecurringItem && recurringScope === "series"
+            ? `Série “${payload.label}” atualizada.`
+            : isRecurringItem
+              ? `Compromisso “${payload.label}” atualizado só neste dia.`
+              : `Compromisso “${payload.label}” atualizado.`;
+        onSaved(msg);
+      } else if (createMode === "weekly") {
+        const rulePayload = buildRulePayload();
+        await api.schedule.createRule(rulePayload);
+        onSaved(`Compromisso recorrente “${rulePayload.label}” adicionado à agenda.`);
       } else {
+        const payload = {
+          label: label.trim(),
+          kind,
+          start: buildZonedIso(dateKey, startTime, preferences.timezone),
+          end: buildZonedIso(dateKey, endTime, preferences.timezone),
+          fixed,
+          modality,
+          allow_overlap: allowOverlap,
+          buffer_before_minutes: modality === "remoto" ? 0 : Number(bufferBefore) || 0,
+          buffer_after_minutes: modality === "remoto" ? 0 : Number(bufferAfter) || 0,
+        };
         await api.schedule.create(payload);
-        onSaved(`Compromisso "${payload.label}" adicionado à agenda.`);
+        onSaved(`Compromisso “${payload.label}” adicionado à agenda.`);
       }
       onClose();
     } catch (err) {
@@ -203,8 +379,15 @@ function ScheduleItemDialogBody({
     setSubmitting(true);
 
     try {
-      await api.schedule.remove(editingItem.item_id, { forceFixed });
-      onSaved(`Compromisso "${editingItem.label}" removido da agenda.`);
+      const scope = isRecurringItem ? recurringScope : undefined;
+      await api.schedule.remove(editingItem.item_id, { forceFixed, scope });
+      const msg =
+        isRecurringItem && recurringScope === "series"
+          ? `Série “${editingItem.label}” removida da agenda.`
+          : isRecurringItem
+            ? `Ocorrência de “${editingItem.label}” removida.`
+            : `Compromisso “${editingItem.label}” removido da agenda.`;
+      onSaved(msg);
       onClose();
     } catch (err) {
       const error = isApiError(err)
@@ -233,124 +416,310 @@ function ScheduleItemDialogBody({
 
   const sleepStart = preferences.sleep_start.slice(0, 5);
   const sleepEnd = preferences.sleep_end.slice(0, 5);
+  const occurrenceLabel = editingItem?.occurrence_date
+    ? formatDayHeader(editingItem.occurrence_date).dayMonth
+    : dateKey
+      ? formatDayHeader(dateKey).dayMonth
+      : "";
+
+  function handleRadioGroupKeyDown<T extends string>(
+    event: KeyboardEvent<HTMLButtonElement>,
+    options: readonly T[],
+    currentValue: T,
+    onSelect: (next: T) => void,
+  ) {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+    event.preventDefault();
+    const index = options.indexOf(currentValue);
+    const delta = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1;
+    const next = options[(index + delta + options.length) % options.length];
+    if (next) {
+      onSelect(next);
+      const group = event.currentTarget.parentElement;
+      const buttons = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+      buttons?.[(index + delta + options.length) % options.length]?.focus();
+    }
+  }
 
   return (
-    <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>
-            {editingItem ? "Editar compromisso" : "Novo compromisso"}
-          </DialogTitle>
-          <DialogDescription>
-            Seu horário de descanso ({sleepStart}–{sleepEnd}) permanece sempre protegido.
-          </DialogDescription>
-        </DialogHeader>
+    <DialogContent className="max-h-[90dvh] overflow-y-auto overscroll-contain sm:max-w-lg">
+      <DialogHeader>
+        <DialogTitle>
+          {editingItem ? "Editar compromisso" : "Novo compromisso"}
+        </DialogTitle>
+        <DialogDescription>
+          Seu horário de descanso (
+          <span className="font-mono tabular-nums">
+            {sleepStart}–{sleepEnd}
+          </span>
+          ) permanece sempre protegido.
+        </DialogDescription>
+      </DialogHeader>
 
-        <form id={formId} onSubmit={handleFormSubmit} className="flex flex-col gap-4" noValidate>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor={`${formId}-label`}>Título</Label>
+      <form id={formId} onSubmit={handleFormSubmit} className="flex flex-col gap-4" noValidate>
+        {/* Seletor de modo no cadastro: Data única | Toda semana */}
+        {!isEditing ? (
+          <div
+            role="radiogroup"
+            aria-label="Frequência do compromisso"
+            className="grid grid-cols-2 gap-1 rounded-lg border bg-muted/40 p-1"
+          >
+            {(
+              [
+                { value: "once", label: "Data única" },
+                { value: "weekly", label: "Toda semana" },
+              ] as const
+            ).map((option) => {
+              const active = createMode === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => {
+                    setCreateMode(option.value);
+                    setLocalError(null);
+                  }}
+                  onKeyDown={(event) =>
+                    handleRadioGroupKeyDown(event, ["once", "weekly"] as const, createMode, (v) => {
+                      setCreateMode(v);
+                      setLocalError(null);
+                    })
+                  }
+                  className={cn(
+                    "min-h-11 rounded-md px-3 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+                    active
+                      ? "bg-card text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+
+        {/* Seletor de escopo na edição/remoção de ocorrência recorrente */}
+        {isRecurringItem ? (
+          <div className="flex flex-col gap-2 rounded-lg border bg-muted/30 p-3">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              <Repeat aria-hidden className="size-3.5 shrink-0" />
+              <span>Compromisso recorrente — aplicar alteração ou remoção em:</span>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="Escopo da alteração"
+              className="grid grid-cols-2 gap-1 rounded-lg border bg-background p-1"
+            >
+              {(
+                [
+                  { value: "occurrence", label: "Só este dia" },
+                  { value: "series", label: "Toda a série" },
+                ] as const
+              ).map((option) => {
+                const active = recurringScope === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => {
+                      setRecurringScope(option.value);
+                      setPendingForce(null);
+                      setApiError(null);
+                    }}
+                    onKeyDown={(event) =>
+                      handleRadioGroupKeyDown(
+                        event,
+                        ["occurrence", "series"] as const,
+                        recurringScope,
+                        (v) => {
+                          setRecurringScope(v);
+                          setPendingForce(null);
+                          setApiError(null);
+                        },
+                      )
+                    }
+                    className={cn(
+                      "min-h-11 rounded-md px-3 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+                      active
+                        ? "bg-accent text-accent-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {recurringScope === "occurrence"
+                ? `Altera ou remove apenas a ocorrência de ${occurrenceLabel || "hoje"}.`
+                : "Atualiza este horário e título em toda a série, ou remove a regra recorrente inteira."}
+            </p>
+          </div>
+        ) : null}
+
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={`${formId}-label`}>Título</Label>
+          <Input
+            id={`${formId}-label`}
+            name="label"
+            autoComplete="off"
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder={
+              !isEditing && createMode === "weekly"
+                ? "Ex.: Aula de Econometria ou Residência…"
+                : "Ex.: Aula de Econometria I…"
+            }
+            maxLength={200}
+            aria-invalid={Boolean(fieldError("label") || (localError && !label.trim()))}
+            aria-describedby={fieldError("label") ? `${formId}-label-error` : undefined}
+            required
+          />
+          {fieldError("label") ? (
+            <p
+              id={`${formId}-label-error`}
+              role="alert"
+              className="text-xs text-destructive-subtle-foreground"
+            >
+              {fieldError("label")}
+            </p>
+          ) : null}
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <Label htmlFor={`${formId}-kind`}>Categoria</Label>
+            <select
+              id={`${formId}-kind`}
+              name="kind"
+              value={kind}
+              onChange={(e) => {
+                const nextKind = e.target.value as Exclude<ScheduleItemKind, "sleep">;
+                setKind(nextKind);
+                if (nextKind === "study") setFixed(false);
+              }}
+              className="h-11 w-full min-w-0 rounded-lg border border-input bg-card px-3 text-base text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              {EDITABLE_KINDS.map((k) => (
+                <option key={k} value={k}>
+                  {KIND_LABELS[k]}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <Label htmlFor={`${formId}-date`}>
+              {!isEditing && createMode === "weekly" ? "A partir de" : "Data"}
+            </Label>
             <Input
-              id={`${formId}-label`}
-              value={label}
-              onChange={(e) => setLabel(e.target.value)}
-              placeholder="Ex.: Aula de Econometria I"
-              maxLength={200}
-              aria-invalid={Boolean(fieldError("label") || (localError && !label.trim()))}
+              id={`${formId}-date`}
+              name="date"
+              type="date"
+              value={dateKey}
+              onChange={(e) => setDateKey(e.target.value)}
+              aria-invalid={Boolean(fieldError("start") || fieldError("start_date"))}
+              className="font-mono tabular-nums"
               required
             />
-            {fieldError("label") ? (
-              <p className="text-xs text-destructive-subtle-foreground">{fieldError("label")}</p>
-            ) : null}
+          </div>
+        </div>
+
+        {/* Grade de dias + período de repetição quando "Toda semana" */}
+        {!isEditing && createMode === "weekly" ? (
+          <div className="flex flex-col gap-4">
+            <WeekdayToggleGrid selected={weekdays} onToggle={toggleWeekday} />
+            <RecurrencePeriodField
+              durationWeeks={durationWeeks}
+              untilDate={untilDate}
+              minDateKey={dateKey || initialDraft.dateKey}
+              onChange={({ durationWeeks: nextWeeks, untilDate: nextUntil }) => {
+                setDurationWeeks(nextWeeks);
+                setUntilDate(nextUntil);
+              }}
+            />
+          </div>
+        ) : null}
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <Label htmlFor={`${formId}-start`}>
+              {!isEditing && createMode === "weekly" && hasFlexibleDays
+                ? "Início padrão"
+                : "Início"}
+            </Label>
+            <TimePickerField
+              id={`${formId}-start`}
+              label="Início"
+              value={startTime}
+              onChange={setStartTime}
+              invalid={Boolean(fieldError("start") || fieldError("start_time"))}
+            />
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="flex min-w-0 flex-col gap-1.5">
-              <Label htmlFor={`${formId}-kind`}>Categoria</Label>
-              <select
-                id={`${formId}-kind`}
-                value={kind}
-                onChange={(e) => {
-                  const nextKind = e.target.value as Exclude<ScheduleItemKind, "sleep">;
-                  setKind(nextKind);
-                  if (nextKind === "study") setFixed(false);
-                }}
-                className="h-11 w-full min-w-0 rounded-lg border border-input bg-card px-3 text-base text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-              >
-                {EDITABLE_KINDS.map((k) => (
-                  <option key={k} value={k}>
-                    {KIND_LABELS[k]}
-                  </option>
-                ))}
-              </select>
-            </div>
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <Label htmlFor={`${formId}-end`}>
+              {!isEditing && createMode === "weekly" && hasFlexibleDays
+                ? "Término padrão"
+                : "Término"}
+            </Label>
+            <TimePickerField
+              id={`${formId}-end`}
+              label="Término"
+              value={endTime}
+              onChange={setEndTime}
+              invalid={Boolean(
+                fieldError("end") ||
+                  fieldError("end_time") ||
+                  (startTime && endTime && endTime <= startTime),
+              )}
+            />
+          </div>
+        </div>
 
-            <div className="flex min-w-0 flex-col gap-1.5">
-              <Label htmlFor={`${formId}-date`}>Data</Label>
-              <Input
-                id={`${formId}-date`}
-                type="date"
-                value={dateKey}
-                onChange={(e) => setDateKey(e.target.value)}
-                aria-invalid={Boolean(fieldError("start"))}
-                required
-              />
-            </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <Label htmlFor={`${formId}-modality`}>
+              {!isEditing && createMode === "weekly" && hasFlexibleDays
+                ? "Modalidade padrão"
+                : "Modalidade"}
+            </Label>
+            <select
+              id={`${formId}-modality`}
+              name="modality"
+              value={modality}
+              onChange={(e) => {
+                const next = e.target.value as ScheduleModality;
+                setModality(next);
+                if (next === "remoto") {
+                  setBufferBefore("0");
+                  setBufferAfter("0");
+                }
+              }}
+              className="h-11 w-full min-w-0 rounded-lg border border-input bg-card px-3 text-base text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              {MODALITY_OPTIONS.map((m) => (
+                <option key={m} value={m}>
+                  {MODALITY_LABELS[m]}
+                </option>
+              ))}
+            </select>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="flex min-w-0 flex-col gap-1.5">
-              <Label htmlFor={`${formId}-start`}>Início</Label>
-              <TimePickerField
-                id={`${formId}-start`}
-                label="Início"
-                value={startTime}
-                onChange={setStartTime}
-                invalid={Boolean(fieldError("start"))}
-              />
-            </div>
-
-            <div className="flex min-w-0 flex-col gap-1.5">
-              <Label htmlFor={`${formId}-end`}>Término</Label>
-              <TimePickerField
-                id={`${formId}-end`}
-                label="Término"
-                value={endTime}
-                onChange={setEndTime}
-                invalid={Boolean(fieldError("end") || endTime <= startTime)}
-              />
-            </div>
+          <div className="flex min-w-0 flex-col justify-end text-xs text-muted-foreground">
+            {modality === "remoto"
+              ? "Compromissos remotos não reservam tempo de deslocamento."
+              : "Presencial e híbrido permitem informar deslocamento de ida e volta."}
           </div>
+        </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="flex min-w-0 flex-col gap-1.5">
-              <Label htmlFor={`${formId}-modality`}>Modalidade</Label>
-              <select
-                id={`${formId}-modality`}
-                value={modality}
-                onChange={(e) => {
-                  const next = e.target.value as ScheduleModality;
-                  setModality(next);
-                  if (next === "remoto") {
-                    setBufferBefore("0");
-                    setBufferAfter("0");
-                  }
-                }}
-                className="h-11 w-full min-w-0 rounded-lg border border-input bg-card px-3 text-base text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-              >
-                {MODALITY_OPTIONS.map((m) => (
-                  <option key={m} value={m}>
-                    {MODALITY_LABELS[m]}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex min-w-0 flex-col justify-end text-xs text-muted-foreground">
-              {modality === "remoto"
-                ? "Compromissos remotos não adicionam tempo de deslocamento automático."
-                : "Presencial e híbrido respeitam seu intervalo padrão entre atividades."}
-            </div>
-          </div>
-
+        {modality !== "remoto" ? (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex min-w-0 flex-col gap-1.5">
               <Label htmlFor={`${formId}-buf-before`}>
@@ -358,11 +727,14 @@ function ScheduleItemDialogBody({
               </Label>
               <Input
                 id={`${formId}-buf-before`}
+                name="buffer_before_minutes"
                 type="number"
+                inputMode="numeric"
                 min={0}
                 max={180}
                 value={bufferBefore}
                 onChange={(e) => setBufferBefore(e.target.value)}
+                className="font-mono tabular-nums"
               />
             </div>
             <div className="flex min-w-0 flex-col gap-1.5">
@@ -371,166 +743,206 @@ function ScheduleItemDialogBody({
               </Label>
               <Input
                 id={`${formId}-buf-after`}
+                name="buffer_after_minutes"
                 type="number"
+                inputMode="numeric"
                 min={0}
                 max={180}
                 value={bufferAfter}
                 onChange={(e) => setBufferAfter(e.target.value)}
+                className="font-mono tabular-nums"
               />
             </div>
           </div>
+        ) : null}
 
-          <label
-            htmlFor={`${formId}-fixed`}
-            className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm has-[:checked]:border-primary has-[:checked]:bg-accent"
-          >
-            <input
-              id={`${formId}-fixed`}
-              type="checkbox"
-              checked={fixed}
-              onChange={(e) => setFixed(e.target.checked)}
-              className="mt-0.5 size-5 shrink-0 accent-primary"
-            />
-            <span>
-              <strong>Compromisso fixo</strong> — o Vezo nunca move este horário ao otimizar ou
-              rebalancear sua semana.
-            </span>
-          </label>
+        {/* Progressive disclosure: horários/modalidades flexíveis por dia */}
+        {!isEditing && createMode === "weekly" && weekdays.length >= 2 ? (
+          <FlexibleDaysOverrideSection
+            weekdays={weekdays}
+            enabled={hasFlexibleDays}
+            overrides={dayOverrides}
+            defaults={defaultDayOverride}
+            onToggleEnabled={handleToggleFlexibleDays}
+            onChangeOverride={handleChangeOverride}
+          />
+        ) : null}
 
-          <label
-            htmlFor={`${formId}-overlap`}
-            className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm has-[:checked]:border-primary has-[:checked]:bg-accent"
-          >
-            <input
-              id={`${formId}-overlap`}
-              type="checkbox"
-              checked={allowOverlap}
-              onChange={(e) => setAllowOverlap(e.target.checked)}
-              className="mt-0.5 size-5 shrink-0 accent-primary"
-            />
-            <span>
-              <strong>Pode ocorrer em paralelo</strong> — permite coexistir com outro compromisso no
-              mesmo horário sem marcar conflito.
-            </span>
-          </label>
+        <label
+          htmlFor={`${formId}-fixed`}
+          className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm has-[:checked]:border-primary has-[:checked]:bg-accent has-[:focus-visible]:border-ring has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50"
+        >
+          <input
+            id={`${formId}-fixed`}
+            type="checkbox"
+            checked={fixed}
+            onChange={(e) => setFixed(e.target.checked)}
+            className="mt-0.5 size-5 shrink-0 accent-primary"
+          />
+          <span>
+            <strong>Compromisso fixo</strong> — o Vezo nunca move este horário ao otimizar ou
+            rebalancear sua semana.
+          </span>
+        </label>
 
-          {localError ? (
-            <Alert variant="destructive">
-              <AlertTriangle aria-hidden />
-              <AlertTitle>Revise os campos</AlertTitle>
-              <AlertDescription>{localError}</AlertDescription>
-            </Alert>
-          ) : null}
+        <label
+          htmlFor={`${formId}-overlap`}
+          className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm has-[:checked]:border-primary has-[:checked]:bg-accent has-[:focus-visible]:border-ring has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50"
+        >
+          <input
+            id={`${formId}-overlap`}
+            type="checkbox"
+            checked={allowOverlap}
+            onChange={(e) => setAllowOverlap(e.target.checked)}
+            className="mt-0.5 size-5 shrink-0 accent-primary"
+          />
+          <span>
+            <strong>Pode ocorrer em paralelo</strong> — permite coexistir com outro compromisso no
+            mesmo horário sem marcar conflito.
+          </span>
+        </label>
 
-          {apiError && conflictKind === "sleep" ? (
-            <Alert variant="destructive">
-              <ShieldAlert aria-hidden />
-              <AlertTitle>Bloqueado: sono protegido ({sleepStart}–{sleepEnd})</AlertTitle>
-              <AlertDescription className="flex flex-col gap-2">
-                <span>{apiError.message}</span>
-                <span>
-                  Ajuste o horário do compromisso ou edite sua janela de descanso em{" "}
-                  <Link href="/ajustes" className="font-semibold underline underline-offset-4">
-                    Ajustes
-                  </Link>
-                  .
-                </span>
-              </AlertDescription>
-            </Alert>
-          ) : null}
+        {localError ? (
+          <Alert variant="destructive">
+            <AlertTriangle aria-hidden />
+            <AlertTitle>Revise os campos</AlertTitle>
+            <AlertDescription>{localError}</AlertDescription>
+          </Alert>
+        ) : null}
 
-          {apiError && conflictKind === "fixed" && pendingForce ? (
-            <Alert variant="warning">
-              <Lock aria-hidden />
-              <AlertTitle>Confirmação dupla — compromisso fixo protegido</AlertTitle>
-              <AlertDescription className="flex flex-col gap-3">
-                <span>
-                  {apiError.message} Confirme explicitamente abaixo se realmente deseja{" "}
-                  {pendingForce === "delete" ? "remover" : "alterar"} este compromisso fixo.
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    variant="destructive"
-                    size="sm"
-                    disabled={submitting}
-                    onClick={() =>
-                      pendingForce === "delete"
-                        ? void submitDelete(true)
-                        : void submitSave(true)
-                    }
-                  >
-                    {pendingForce === "delete"
-                      ? "Confirmar remoção de item fixo"
+        {apiError && conflictKind === "sleep" ? (
+          <Alert variant="destructive">
+            <ShieldAlert aria-hidden />
+            <AlertTitle>
+              Bloqueado: sono protegido (
+              <span className="font-mono tabular-nums">
+                {sleepStart}–{sleepEnd}
+              </span>
+              )
+            </AlertTitle>
+            <AlertDescription className="flex flex-col gap-2">
+              <span>{apiError.message}</span>
+              <span>
+                Ajuste o horário do compromisso ou edite sua janela de descanso em{" "}
+                <Link href="/ajustes" className="font-semibold underline underline-offset-4">
+                  Ajustes
+                </Link>
+                .
+              </span>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {apiError && conflictKind === "fixed" && pendingForce ? (
+          <Alert variant="warning">
+            <Lock aria-hidden />
+            <AlertTitle>Confirmação dupla — compromisso fixo protegido</AlertTitle>
+            <AlertDescription className="flex flex-col gap-3">
+              <span>
+                {apiError.message} Confirme explicitamente abaixo se realmente deseja{" "}
+                {pendingForce === "delete"
+                  ? isRecurringItem && recurringScope === "series"
+                    ? "remover toda a série fixa"
+                    : "remover este compromisso fixo"
+                  : isRecurringItem && recurringScope === "series"
+                    ? "alterar toda a série fixa"
+                    : "alterar este compromisso fixo"}
+                .
+              </span>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  disabled={submitting}
+                  onClick={() =>
+                    pendingForce === "delete"
+                      ? void submitDelete(true)
+                      : void submitSave(true)
+                  }
+                >
+                  {pendingForce === "delete"
+                    ? isRecurringItem && recurringScope === "series"
+                      ? "Confirmar remoção da série"
+                      : "Confirmar remoção de item fixo"
+                    : isRecurringItem && recurringScope === "series"
+                      ? "Confirmar alteração da série"
                       : "Confirmar alteração de item fixo"}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setPendingForce(null);
-                      setApiError(null);
-                    }}
-                  >
-                    Cancelar
-                  </Button>
-                </div>
-              </AlertDescription>
-            </Alert>
-          ) : null}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setPendingForce(null);
+                    setApiError(null);
+                  }}
+                >
+                  Cancelar
+                </Button>
+              </div>
+            </AlertDescription>
+          </Alert>
+        ) : null}
 
-          {apiError && conflictKind !== "sleep" && !(conflictKind === "fixed" && pendingForce) ? (
-            <Alert variant="destructive">
-              <AlertTriangle aria-hidden />
-              <AlertTitle>
-                {apiError.kind === "validation"
-                  ? "Revise os campos"
-                  : "Não foi possível concluir"}
-              </AlertTitle>
-              <AlertDescription>{apiError.message}</AlertDescription>
-            </Alert>
-          ) : null}
-        </form>
+        {apiError && conflictKind !== "sleep" && !(conflictKind === "fixed" && pendingForce) ? (
+          <Alert variant="destructive">
+            <AlertTriangle aria-hidden />
+            <AlertTitle>
+              {apiError.kind === "validation"
+                ? "Revise os campos"
+                : "Não foi possível concluir"}
+            </AlertTitle>
+            <AlertDescription>{apiError.message}</AlertDescription>
+          </Alert>
+        ) : null}
+      </form>
 
-        <DialogFooter className="sm:items-center sm:justify-between">
-          {editingItem ? (
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={submitting}
-              onClick={() => void submitDelete(false)}
-              className="w-full sm:mr-auto sm:w-auto"
-            >
-              <Trash2 aria-hidden />
-              Remover
-            </Button>
-          ) : null}
+      <DialogFooter className="sm:items-center sm:justify-between">
+        {editingItem ? (
+          <Button
+            type="button"
+            variant="destructive"
+            disabled={submitting}
+            onClick={() => void submitDelete(false)}
+            className="w-full sm:mr-auto sm:w-auto"
+          >
+            <Trash2 aria-hidden />
+            {isRecurringItem && recurringScope === "series" ? "Remover série" : "Remover"}
+          </Button>
+        ) : null}
 
-          <div className="flex flex-col-reverse gap-2 sm:ml-auto sm:flex-row">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={submitting}
-              onClick={onClose}
-              className="w-full sm:w-auto"
-            >
-              Cancelar
-            </Button>
-            <Button
-              type="submit"
-              form={formId}
-              disabled={submitting}
-              className="w-full sm:w-auto"
-            >
-              {submitting
-                ? "Salvando…"
-                : editingItem
-                  ? "Salvar alterações"
+        <div className="flex flex-col-reverse gap-2 sm:ml-auto sm:flex-row">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={submitting}
+            onClick={onClose}
+            className="w-full sm:w-auto"
+          >
+            Cancelar
+          </Button>
+          <Button
+            type="submit"
+            form={formId}
+            disabled={submitting}
+            className="w-full sm:w-auto"
+          >
+            {submitting ? (
+              <Loader2 aria-hidden className="animate-spin motion-reduce:animate-none" />
+            ) : null}
+            {submitting
+              ? "Salvando…"
+              : editingItem
+                ? isRecurringItem && recurringScope === "series"
+                  ? "Salvar na série"
+                  : "Salvar alterações"
+                : createMode === "weekly"
+                  ? "Adicionar série semanal"
                   : "Adicionar compromisso"}
-            </Button>
-          </div>
-        </DialogFooter>
-      </DialogContent>
+          </Button>
+        </div>
+      </DialogFooter>
+    </DialogContent>
   );
 }

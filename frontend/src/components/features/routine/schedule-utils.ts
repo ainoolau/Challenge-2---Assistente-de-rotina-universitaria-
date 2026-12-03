@@ -95,22 +95,27 @@ export function addDaysToKey(dateKey: string, days: number): string {
   return `${utc.getUTCFullYear()}-${pad2(utc.getUTCMonth() + 1)}-${pad2(utc.getUTCDate())}`;
 }
 
-/** Retorna a segunda-feira da semana que contém `dateKey`. */
+/** Retorna o índice civil do dia da semana (0=Dom, 1=Seg, ..., 6=Sáb) para "YYYY-MM-DD". */
+export function dateKeyToWeekdayIndex(dateKey: string): number {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  return new Date(Date.UTC(y ?? 2026, (m ?? 1) - 1, d ?? 1)).getUTCDay();
+}
+
+/** Retorna o domingo da semana que contém `dateKey`. */
 export function startOfWeekKey(dateKey: string): string {
   const [y, m, d] = dateKey.split("-").map(Number);
   const utc = new Date(Date.UTC(y, (m ?? 1) - 1, d ?? 1));
-  const day = utc.getUTCDay(); // 0=dom, 1=seg...
-  const diffToMonday = day === 0 ? -6 : 1 - day;
-  return addDaysToKey(dateKey, diffToMonday);
+  const day = utc.getUTCDay(); // 0=dom, 1=seg, ..., 6=sáb
+  return addDaysToKey(dateKey, -day);
 }
 
-/** Retorna os 7 dateKeys da semana (segunda a domingo). */
+/** Retorna os 7 dateKeys da semana (domingo a sábado). */
 export function getWeekKeys(anchorDateKey: string): string[] {
-  const monday = startOfWeekKey(anchorDateKey);
-  return Array.from({ length: 7 }, (_, i) => addDaysToKey(monday, i));
+  const sunday = startOfWeekKey(anchorDateKey);
+  return Array.from({ length: 7 }, (_, i) => addDaysToKey(sunday, i));
 }
 
-/** Retorna a grade do mês (35 ou 42 células iniciando na segunda-feira). */
+/** Retorna a grade do mês (35 ou 42 células iniciando no domingo). */
 export function getMonthGridKeys(anchorDateKey: string): {
   monthLabel: string;
   currentMonthPrefix: string;
@@ -194,14 +199,19 @@ export function buildZonedIso(dateKey: string, timeHHMM: string, timeZone: strin
   return `${dateKey}T${cleanTime}${offset}`;
 }
 
-/** Constrói o intervalo de horizonte (<= 14 dias) para consulta de free_windows / planejamento. */
-export function buildHorizonForWeek(weekKeys: string[], timeZone: string): Interval {
-  const startKey = weekKeys[0];
-  const endNextKey = addDaysToKey(weekKeys[weekKeys.length - 1], 1);
+/** Constrói um intervalo de horizonte cobrindo do 1º ao último dateKey (inclusive). */
+export function buildHorizonForRange(dateKeys: string[], timeZone: string): Interval {
+  const startKey = dateKeys[0];
+  const endNextKey = addDaysToKey(dateKeys[dateKeys.length - 1], 1);
   return {
     start: buildZonedIso(startKey, "00:00", timeZone),
     end: buildZonedIso(endNextKey, "00:00", timeZone),
   };
+}
+
+/** Constrói o intervalo de horizonte (<= 14 dias) para consulta de free_windows / planejamento. */
+export function buildHorizonForWeek(weekKeys: string[], timeZone: string): Interval {
+  return buildHorizonForRange(weekKeys, timeZone);
 }
 
 export function buildHorizonForDay(dateKey: string, timeZone: string): Interval {

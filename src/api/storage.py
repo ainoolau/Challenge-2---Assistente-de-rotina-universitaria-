@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 from src.core.schemas import ProposedBlock, ScheduleModality, ScheduleSlot, StudyGoal
@@ -20,21 +21,38 @@ from src.core.schemas import ProposedBlock, ScheduleModality, ScheduleSlot, Stud
 from .schemas import (
     ChatHistoryMessage,
     CitationItem,
+    RecurrenceDayEntry,
     ScheduleImportOperationResponse,
     ScheduleItemCreate,
     ScheduleItemResponse,
+    ScheduleRuleCreate,
+    ScheduleRuleResponse,
     SessionCreateRequest,
     SessionPreferences,
 )
 
+PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+PAIRING_CODE_LENGTH = 12
 
-def _now_iso() -> str:
-    return datetime.now(UTC).isoformat()
+
+def _now_iso(now: datetime | None = None) -> str:
+    current = (now or datetime.now(UTC)).astimezone(UTC)
+    return current.isoformat(timespec="microseconds")
 
 
 def hash_session_token(raw_token: str) -> str:
     """Deriva hash SHA-256 do token opaco de sessão (nunca persiste o token bruto)."""
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def normalize_pairing_code(raw_code: str) -> str:
+    """Remove hífens/espaços/símbolos e normaliza código curto de pareamento em maiúsculas."""
+    return re.sub(r"[^A-Z0-9]", "", raw_code.upper())
+
+
+def hash_pairing_code(normalized_code: str) -> str:
+    """Deriva hash SHA-256 do código normalizado (nunca persiste o código em claro)."""
+    return hashlib.sha256(normalized_code.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -56,6 +74,18 @@ class ProposalRecord:
     payload: dict[str, Any]
     created_at: str
     resolved_at: str | None
+
+
+@dataclass(frozen=True)
+class RuleExceptionRecord:
+    exception_id: str
+    rule_id: str
+    session_id: str
+    occurrence_date: str
+    entry_index: int
+    action: Literal["skip", "override"]
+    override: dict[str, Any] | None
+    created_at: str
 
 
 class VersionConflictError(RuntimeError):
@@ -175,7 +205,73 @@ class VezoStore:
 
                 CREATE INDEX IF NOT EXISTS idx_chat_messages_session
                     ON chat_messages(session_id, created_at);
+
+                CREATE TABLE IF NOT EXISTS schedule_rules (
+                    rule_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                    label TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    fixed INTEGER NOT NULL DEFAULT 1,
+                    allow_overlap INTEGER NOT NULL DEFAULT 0,
+                    start_date TEXT NOT NULL,
+                    until_date TEXT,
+                    day_entries_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_schedule_rules_session
+                    ON schedule_rules(session_id);
+
+                CREATE TABLE IF NOT EXISTS schedule_rule_exceptions (
+                    exception_id TEXT PRIMARY KEY,
+                    rule_id TEXT NOT NULL REFERENCES schedule_rules(rule_id) ON DELETE CASCADE,
+                    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                    occurrence_date TEXT NOT NULL,
+                    entry_index INTEGER NOT NULL DEFAULT 0,
+                    action TEXT NOT NULL,
+                    override_json TEXT,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(rule_id, occurrence_date, entry_index)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_schedule_rule_exceptions_session_rule
+                    ON schedule_rule_exceptions(session_id, rule_id);
+
+                CREATE TABLE IF NOT EXISTS session_tokens (
+                    token_hash TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                    device_label TEXT NOT NULL DEFAULT 'Dispositivo',
+                    created_at TEXT NOT NULL,
+                    last_used_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_session_tokens_session
+                    ON session_tokens(session_id);
+
+                CREATE TABLE IF NOT EXISTS pairing_codes (
+                    code_hash TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                    expires_at TEXT NOT NULL,
+                    used_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_pairing_codes_session
+                    ON pairing_codes(session_id);
                 """
+        )
+        # Backfill idempotente para bancos legados (Fase 6A — Multiplataforma).
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO session_tokens (
+                token_hash, session_id, device_label, created_at, last_used_at
+            )
+            SELECT token_hash, session_id, 'Dispositivo principal', created_at, updated_at
+            FROM sessions
+            WHERE token_hash IS NOT NULL
+              AND token_hash NOT LIKE 'revoked:%'
+            """
         )
         # Migração idempotente para bancos SQLite existentes (TASK-F1-08).
         columns = {
@@ -253,17 +349,57 @@ class VezoStore:
             resolved_at=row["resolved_at"],
         )
 
-    # --- SESSÕES & PREFERÊNCIAS ---
+    @staticmethod
+    def _row_to_rule(row: sqlite3.Row) -> ScheduleRuleResponse:
+        raw_entries = json.loads(row["day_entries_json"])
+        entries = [RecurrenceDayEntry.model_validate(e) for e in raw_entries]
+        return ScheduleRuleResponse(
+            rule_id=row["rule_id"],
+            label=row["label"],
+            kind=row["kind"],
+            fixed=bool(row["fixed"]),
+            allow_overlap=bool(row["allow_overlap"]),
+            start_date=date.fromisoformat(row["start_date"]),
+            until_date=(
+                date.fromisoformat(row["until_date"]) if row["until_date"] else None
+            ),
+            day_entries=entries,
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    @staticmethod
+    def _row_to_rule_exception(row: sqlite3.Row) -> RuleExceptionRecord:
+        raw_override = row["override_json"]
+        override = json.loads(raw_override) if raw_override else None
+        action = cast(Literal["skip", "override"], row["action"])
+        return RuleExceptionRecord(
+            exception_id=row["exception_id"],
+            rule_id=row["rule_id"],
+            session_id=row["session_id"],
+            occurrence_date=row["occurrence_date"],
+            entry_index=int(row["entry_index"]),
+            action=action,
+            override=override,
+            created_at=row["created_at"],
+        )
+
+    # --- SESSÕES, DISPOSITIVOS & PREFERÊNCIAS ---
 
     def create_session(
-        self, payload: SessionCreateRequest | None = None
+        self,
+        payload: SessionCreateRequest | None = None,
+        *,
+        device_label: str = "Dispositivo principal",
+        now: datetime | None = None,
     ) -> tuple[SessionRecord, str]:
         req = payload or SessionCreateRequest(consent_accepted=True)
         session_id = f"sess-{uuid4().hex}"
         raw_token = secrets.token_urlsafe(32)
         token_hash = hash_session_token(raw_token)
-        now = _now_iso()
-        consent_ts = now if req.consent_accepted else None
+        now_iso = _now_iso(now)
+        consent_ts = now_iso if req.consent_accepted else None
+        clean_label = (device_label or "").strip()[:80] or "Dispositivo principal"
 
         with self._connect() as conn:
             conn.execute(
@@ -286,9 +422,17 @@ class VezoStore:
                     req.min_block_minutes,
                     int(req.consent_accepted),
                     consent_ts,
-                    now,
-                    now,
+                    now_iso,
+                    now_iso,
                 ),
+            )
+            conn.execute(
+                """
+                INSERT INTO session_tokens (
+                    token_hash, session_id, device_label, created_at, last_used_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (token_hash, session_id, clean_label, now_iso, now_iso),
             )
             row = conn.execute(
                 "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
@@ -302,9 +446,212 @@ class VezoStore:
         token_hash = hash_session_token(raw_token)
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT * FROM sessions WHERE token_hash = ?", (token_hash,)
+                """
+                SELECT s.*
+                FROM sessions s
+                JOIN session_tokens t ON t.session_id = s.session_id
+                WHERE t.token_hash = ?
+                """,
+                (token_hash,),
             ).fetchone()
         return self._row_to_session(row) if row else None
+
+    def touch_session_token_if_stale(
+        self,
+        token_hash: str,
+        *,
+        min_interval_seconds: int = 300,
+        now: datetime | None = None,
+    ) -> bool:
+        """Atualiza `last_used_at` somente se obsoleto, evitando fsync em cada GET."""
+        if not token_hash:
+            return False
+        current = (now or datetime.now(UTC)).astimezone(UTC)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT last_used_at FROM session_tokens WHERE token_hash = ?",
+                (token_hash,),
+            ).fetchone()
+            if row is None:
+                return False
+            try:
+                last_used = datetime.fromisoformat(row["last_used_at"]).astimezone(UTC)
+            except ValueError:
+                last_used = datetime.fromtimestamp(0, UTC)
+            if (current - last_used).total_seconds() < min_interval_seconds:
+                return False
+            conn.execute(
+                "UPDATE session_tokens SET last_used_at = ? WHERE token_hash = ?",
+                (_now_iso(current), token_hash),
+            )
+        return True
+
+    def create_pairing_code(
+        self,
+        session_id: str,
+        *,
+        ttl_seconds: int = 300,
+        now: datetime | None = None,
+    ) -> tuple[str, str]:
+        """Gera código curto único `XXXX-XXXX-XXXX` com TTL e invalida códigos anteriores."""
+        current = (now or datetime.now(UTC)).astimezone(UTC)
+        now_iso = _now_iso(current)
+        expires_iso = _now_iso(current + timedelta(seconds=ttl_seconds))
+        raw_chars = "".join(
+            secrets.choice(PAIRING_ALPHABET) for _ in range(PAIRING_CODE_LENGTH)
+        )
+        formatted = f"{raw_chars[0:4]}-{raw_chars[4:8]}-{raw_chars[8:12]}"
+        code_hash = hash_pairing_code(raw_chars)
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                DELETE FROM pairing_codes
+                WHERE expires_at <= ? OR used_at IS NOT NULL OR session_id = ?
+                """,
+                (now_iso, session_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO pairing_codes (
+                    code_hash, session_id, expires_at, used_at, created_at
+                ) VALUES (?, ?, ?, NULL, ?)
+                """,
+                (code_hash, session_id, expires_iso, now_iso),
+            )
+        return formatted, expires_iso
+
+    def redeem_pairing_code(
+        self,
+        raw_code: str,
+        *,
+        device_label: str = "Dispositivo conectado",
+        now: datetime | None = None,
+    ) -> tuple[SessionRecord, str] | None:
+        """Consome código atomicamente e emite token exclusivo para o novo dispositivo."""
+        normalized = normalize_pairing_code(raw_code)
+        if len(normalized) != PAIRING_CODE_LENGTH:
+            return None
+        code_hash = hash_pairing_code(normalized)
+        current = (now or datetime.now(UTC)).astimezone(UTC)
+        now_iso = _now_iso(current)
+        clean_label = (device_label or "").strip()[:80] or "Dispositivo conectado"
+
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE pairing_codes
+                SET used_at = ?
+                WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?
+                """,
+                (now_iso, code_hash, now_iso),
+            )
+            if cur.rowcount != 1:
+                return None
+
+            code_row = conn.execute(
+                "SELECT session_id FROM pairing_codes WHERE code_hash = ?",
+                (code_hash,),
+            ).fetchone()
+            if code_row is None:
+                return None
+
+            sess_row = conn.execute(
+                "SELECT * FROM sessions WHERE session_id = ?",
+                (code_row["session_id"],),
+            ).fetchone()
+            if sess_row is None or not bool(sess_row["consent_accepted"]):
+                return None
+
+            raw_token = secrets.token_urlsafe(32)
+            token_hash = hash_session_token(raw_token)
+            conn.execute(
+                """
+                INSERT INTO session_tokens (
+                    token_hash, session_id, device_label, created_at, last_used_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (token_hash, sess_row["session_id"], clean_label, now_iso, now_iso),
+            )
+        return self._row_to_session(sess_row), raw_token
+
+    def list_session_devices(
+        self,
+        session_id: str,
+        *,
+        current_token_hash: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Lista dispositivos ativos expondo apenas prefixo de 12 chars do hash (sem segredos)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT token_hash, device_label, created_at, last_used_at
+                FROM session_tokens
+                WHERE session_id = ?
+                ORDER BY created_at ASC, token_hash ASC
+                """,
+                (session_id,),
+            ).fetchall()
+        devices: list[dict[str, Any]] = []
+        for row in rows:
+            th = str(row["token_hash"])
+            is_current = current_token_hash is not None and secrets.compare_digest(
+                th, current_token_hash
+            )
+            devices.append(
+                {
+                    "device_id": th[:12],
+                    "device_label": row["device_label"],
+                    "created_at": row["created_at"],
+                    "last_used_at": row["last_used_at"],
+                    "is_current": is_current,
+                }
+            )
+        return devices
+
+    def revoke_single_token(self, session_id: str, raw_token: str) -> bool:
+        """Desconecta apenas o dispositivo atual sem apagar a sessão nem outros dispositivos."""
+        if not raw_token:
+            return False
+        token_hash = hash_session_token(raw_token)
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM session_tokens WHERE session_id = ? AND token_hash = ?",
+                (session_id, token_hash),
+            )
+            if cur.rowcount == 0:
+                return False
+            # Evita ressurreição do token revogado em futuro backfill idempotente.
+            conn.execute(
+                """
+                UPDATE sessions
+                SET token_hash = ?
+                WHERE session_id = ? AND token_hash = ?
+                """,
+                (f"revoked:{uuid4().hex}", session_id, token_hash),
+            )
+        return True
+
+    def revoke_other_tokens(self, session_id: str, raw_token: str) -> int:
+        """Desconecta todos os outros dispositivos da sessão, mantendo apenas o atual."""
+        if not raw_token:
+            return 0
+        token_hash = hash_session_token(raw_token)
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM session_tokens WHERE session_id = ? AND token_hash != ?",
+                (session_id, token_hash),
+            )
+            # Mantém sessions.token_hash apontando para o token sobrevivente (sem ressurreição).
+            conn.execute(
+                """
+                UPDATE sessions
+                SET token_hash = ?
+                WHERE session_id = ? AND token_hash != ?
+                """,
+                (token_hash, session_id, token_hash),
+            )
+        return int(cur.rowcount)
 
     def get_session_by_id(self, session_id: str) -> SessionRecord | None:
         with self._connect() as conn:
@@ -485,6 +832,220 @@ class VezoStore:
                 (now, session_id),
             )
         return True
+
+    # --- REGRAS RECORRENTES & EXCEÇÕES (FASE 2) ---
+
+    def list_schedule_rules(self, session_id: str) -> list[ScheduleRuleResponse]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM schedule_rules
+                WHERE session_id = ?
+                ORDER BY created_at ASC, rule_id ASC
+                """,
+                (session_id,),
+            ).fetchall()
+        return [self._row_to_rule(r) for r in rows]
+
+    def get_schedule_rule(
+        self, session_id: str, rule_id: str
+    ) -> ScheduleRuleResponse | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM schedule_rules WHERE session_id = ? AND rule_id = ?",
+                (session_id, rule_id),
+            ).fetchone()
+        return self._row_to_rule(row) if row else None
+
+    def create_schedule_rule(
+        self,
+        session_id: str,
+        payload: ScheduleRuleCreate,
+        *,
+        effective_start_date: date | None = None,
+    ) -> ScheduleRuleResponse:
+        rule_id = f"rul-{uuid4().hex[:12]}"
+        now = _now_iso()
+        start_dt = (
+            payload.start_date or effective_start_date or datetime.now(UTC).date()
+        )
+        entries_json = json.dumps(
+            [e.model_dump(mode="json") for e in payload.day_entries],
+            ensure_ascii=False,
+        )
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO schedule_rules (
+                    rule_id, session_id, label, kind, fixed, allow_overlap,
+                    start_date, until_date, day_entries_json,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rule_id,
+                    session_id,
+                    payload.label,
+                    payload.kind,
+                    int(payload.fixed),
+                    int(payload.allow_overlap),
+                    start_dt.isoformat(),
+                    payload.until_date.isoformat() if payload.until_date else None,
+                    entries_json,
+                    now,
+                    now,
+                ),
+            )
+            conn.execute(
+                "UPDATE sessions SET schedule_version = schedule_version + 1, updated_at = ? WHERE session_id = ?",
+                (now, session_id),
+            )
+            row = conn.execute(
+                "SELECT * FROM schedule_rules WHERE rule_id = ?", (rule_id,)
+            ).fetchone()
+        assert row is not None
+        return self._row_to_rule(row)
+
+    def update_schedule_rule(
+        self,
+        session_id: str,
+        rule_id: str,
+        updated: ScheduleRuleCreate,
+        *,
+        effective_start_date: date | None = None,
+    ) -> ScheduleRuleResponse | None:
+        now = _now_iso()
+        start_dt = (
+            updated.start_date or effective_start_date or datetime.now(UTC).date()
+        )
+        entries_json = json.dumps(
+            [e.model_dump(mode="json") for e in updated.day_entries],
+            ensure_ascii=False,
+        )
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE schedule_rules
+                SET label = ?, kind = ?, fixed = ?, allow_overlap = ?,
+                    start_date = ?, until_date = ?, day_entries_json = ?,
+                    updated_at = ?
+                WHERE session_id = ? AND rule_id = ?
+                """,
+                (
+                    updated.label,
+                    updated.kind,
+                    int(updated.fixed),
+                    int(updated.allow_overlap),
+                    start_dt.isoformat(),
+                    updated.until_date.isoformat() if updated.until_date else None,
+                    entries_json,
+                    now,
+                    session_id,
+                    rule_id,
+                ),
+            )
+            if cur.rowcount == 0:
+                return None
+            conn.execute(
+                "UPDATE sessions SET schedule_version = schedule_version + 1, updated_at = ? WHERE session_id = ?",
+                (now, session_id),
+            )
+            row = conn.execute(
+                "SELECT * FROM schedule_rules WHERE rule_id = ?", (rule_id,)
+            ).fetchone()
+        return self._row_to_rule(row) if row else None
+
+    def delete_schedule_rule(self, session_id: str, rule_id: str) -> bool:
+        now = _now_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM schedule_rules WHERE session_id = ? AND rule_id = ?",
+                (session_id, rule_id),
+            )
+            if cur.rowcount == 0:
+                return False
+            conn.execute(
+                "UPDATE sessions SET schedule_version = schedule_version + 1, updated_at = ? WHERE session_id = ?",
+                (now, session_id),
+            )
+        return True
+
+    def list_rule_exceptions(
+        self, session_id: str, rule_id: str | None = None
+    ) -> list[RuleExceptionRecord]:
+        with self._connect() as conn:
+            if rule_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM schedule_rule_exceptions
+                    WHERE session_id = ? AND rule_id = ?
+                    ORDER BY occurrence_date ASC, entry_index ASC
+                    """,
+                    (session_id, rule_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM schedule_rule_exceptions
+                    WHERE session_id = ?
+                    ORDER BY occurrence_date ASC, entry_index ASC
+                    """,
+                    (session_id,),
+                ).fetchall()
+        return [self._row_to_rule_exception(r) for r in rows]
+
+    def upsert_rule_exception(
+        self,
+        *,
+        session_id: str,
+        rule_id: str,
+        occurrence_date: str,
+        entry_index: int,
+        action: Literal["skip", "override"],
+        override: dict[str, Any] | None = None,
+    ) -> RuleExceptionRecord:
+        exception_id = f"exc-{uuid4().hex[:12]}"
+        now = _now_iso()
+        override_json = (
+            json.dumps(override, ensure_ascii=False) if override is not None else None
+        )
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO schedule_rule_exceptions (
+                    exception_id, rule_id, session_id, occurrence_date,
+                    entry_index, action, override_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(rule_id, occurrence_date, entry_index) DO UPDATE SET
+                    action = excluded.action,
+                    override_json = excluded.override_json,
+                    created_at = excluded.created_at
+                """,
+                (
+                    exception_id,
+                    rule_id,
+                    session_id,
+                    occurrence_date,
+                    entry_index,
+                    action,
+                    override_json,
+                    now,
+                ),
+            )
+            conn.execute(
+                "UPDATE sessions SET schedule_version = schedule_version + 1, updated_at = ? WHERE session_id = ?",
+                (now, session_id),
+            )
+            row = conn.execute(
+                """
+                SELECT * FROM schedule_rule_exceptions
+                WHERE session_id = ? AND rule_id = ?
+                  AND occurrence_date = ? AND entry_index = ?
+                """,
+                (session_id, rule_id, occurrence_date, entry_index),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_rule_exception(row)
 
     # --- METAS DE ESTUDO PERSISTENTES (TASK-F1-07 / TASK-F1-09) ---
 

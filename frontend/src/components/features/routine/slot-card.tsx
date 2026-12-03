@@ -9,7 +9,6 @@ import {
   GraduationCap,
   Lock,
   Moon,
-  Pin,
   Plus,
   Sparkles,
 } from "lucide-react";
@@ -28,7 +27,6 @@ import type {
 } from "@/types/api";
 
 import {
-  KIND_LABELS,
   MODALITY_LABELS,
   durationMinutes,
   formatMinutes,
@@ -81,13 +79,26 @@ export function ScheduleSlotCard({
   const slotClass =
     hasConflict && !isPast ? "vezo-slot-conflict" : KIND_CLASS[item.kind];
 
+  const extraMeta: string[] = [];
+  if (item.is_recurring) extraMeta.push("Semanal");
+  if (item.modality && item.modality !== "presencial") {
+    extraMeta.push(MODALITY_LABELS[item.modality]);
+  }
+  if (item.allow_overlap) extraMeta.push("Paralelo");
+  if (item.buffer_before_minutes > 0) {
+    extraMeta.push(`Ida ${formatMinutes(item.buffer_before_minutes)}`);
+  }
+  if (item.buffer_after_minutes > 0) {
+    extraMeta.push(`Volta ${formatMinutes(item.buffer_after_minutes)}`);
+  }
+
   return (
     <button
       type="button"
       onClick={() => onSelect(item)}
       className={cn(
         slotClass,
-        "group flex min-h-11 w-full min-w-0 flex-col gap-1.5 px-3 py-2.5 text-left transition-opacity hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+        "group flex min-h-11 w-full min-w-0 cursor-pointer flex-col gap-1 px-3 py-2.5 text-left transition-[filter,opacity] motion-reduce:transition-none hover:brightness-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:hover:brightness-110",
         item.kind === "commute" && "py-2",
         isPast && "opacity-60 saturate-50 hover:opacity-85",
       )}
@@ -101,34 +112,21 @@ export function ScheduleSlotCard({
           <span className="shrink-0 font-normal opacity-80">({formatMinutes(mins)})</span>
         </span>
 
-        <div className="flex flex-wrap items-center gap-1">
-          {isPast ? (
-            <Badge variant="outline" className="text-muted-foreground">
-              <CheckCircle2 aria-hidden />
-              Realizado
-            </Badge>
-          ) : (
-            <>
-              {hasConflict ? (
-                <Badge variant="destructive">
-                  <AlertTriangle aria-hidden />
-                  Conflito
-                </Badge>
-              ) : null}
-              {item.fixed ? (
-                <Badge variant="secondary">
-                  <Pin aria-hidden />
-                  Fixo
-                </Badge>
-              ) : (
-                <Badge variant="success">Confirmado</Badge>
-              )}
-            </>
-          )}
-        </div>
+        {isPast ? (
+          <Badge variant="outline" className="text-muted-foreground">
+            <CheckCircle2 aria-hidden />
+            Realizado
+          </Badge>
+        ) : hasConflict ? (
+          <Badge variant="destructive">
+            <AlertTriangle aria-hidden />
+            Conflito
+          </Badge>
+        ) : null}
       </div>
 
       <p
+        title={item.label}
         className={cn(
           "line-clamp-2 w-full break-words text-sm leading-snug",
           isPast ? "font-medium" : "font-semibold",
@@ -137,28 +135,11 @@ export function ScheduleSlotCard({
         {item.label}
       </p>
 
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs opacity-85">
-        <span>{KIND_LABELS[item.kind]}</span>
-        {item.modality && item.modality !== "presencial" ? (
-          <span>· {MODALITY_LABELS[item.modality]}</span>
-        ) : null}
-        {item.allow_overlap ? <span>· Paralelo</span> : null}
-        {item.buffer_before_minutes > 0 || item.buffer_after_minutes > 0 ? (
-          <span>
-            ·{" "}
-            {[
-              item.buffer_before_minutes > 0
-                ? `Ida ${formatMinutes(item.buffer_before_minutes)}`
-                : null,
-              item.buffer_after_minutes > 0
-                ? `Volta ${formatMinutes(item.buffer_after_minutes)}`
-                : null,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </span>
-        ) : null}
-      </div>
+      {extraMeta.length > 0 ? (
+        <p title={extraMeta.join(" · ")} className="truncate text-xs opacity-80">
+          {extraMeta.join(" · ")}
+        </p>
+      ) : null}
     </button>
   );
 }
@@ -176,6 +157,7 @@ export function ProposedDisruptionCard({
 
   return (
     <div
+      role="group"
       className="flex min-w-0 flex-col gap-1.5 rounded-lg border-2 border-dashed border-warning bg-warning-subtle/70 px-3 py-2.5 text-warning-subtle-foreground"
       aria-label={`Imprevisto pendente: ${slot.label}`}
     >
@@ -187,11 +169,10 @@ export function ProposedDisruptionCard({
           </span>
           <span className="font-normal opacity-80">({formatMinutes(mins)})</span>
         </span>
-        <Badge variant="warning">Imprevisto · Pendente</Badge>
+        <Badge variant="warning">Imprevisto</Badge>
       </div>
-      <p className="line-clamp-2 break-words text-sm font-semibold leading-snug">{slot.label}</p>
-      <p className="text-xs opacity-85">
-        Pendente de confirmação · será gravado na agenda ao confirmar
+      <p title={slot.label} className="line-clamp-2 break-words text-sm font-semibold leading-snug">
+        {slot.label}
       </p>
     </div>
   );
@@ -212,6 +193,7 @@ export function ProposedSlotCard({
 
   return (
     <div
+      role="group"
       className="vezo-slot-study-proposed flex min-w-0 flex-col gap-1.5 px-3 py-2.5"
       aria-label={`Proposta pendente: ${block.title}`}
     >
@@ -225,9 +207,8 @@ export function ProposedSlotCard({
         </span>
         <Badge variant="proposal">{tagLabel}</Badge>
       </div>
-      <p className="line-clamp-2 break-words text-sm font-semibold leading-snug">{block.title}</p>
-      <p className="text-xs opacity-85">
-        Pendente de confirmação · não salvo na agenda ainda
+      <p title={block.title} className="line-clamp-2 break-words text-sm font-semibold leading-snug">
+        {block.title}
       </p>
     </div>
   );
@@ -245,6 +226,7 @@ export function ProtectedSleepCard({
 
   return (
     <div
+      role="group"
       className={cn(
         "vezo-slot-sleep flex min-w-0 flex-col gap-1 px-3",
         compact ? "py-2" : "py-2.5",
@@ -267,8 +249,8 @@ export function ProtectedSleepCard({
             Horário reservado para descanso; nada é agendado automaticamente aqui.
           </span>
           <Link
-            href="/onboarding"
-            className="inline-flex min-h-10 shrink-0 items-center font-medium underline underline-offset-4 hover:opacity-100"
+            href="/ajustes"
+            className="inline-flex min-h-11 shrink-0 items-center font-medium underline underline-offset-4 hover:opacity-100"
           >
             Ajustar em preferências
           </Link>

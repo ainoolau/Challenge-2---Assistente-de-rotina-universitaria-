@@ -2,38 +2,40 @@
 
 import {
   AlertTriangle,
-  CalendarDays,
   Check,
   ChevronDown,
+  Laptop,
   Loader2,
-  Plus,
+  LogOut,
+  Monitor,
+  Moon,
+  QrCode,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
+  Sun,
   Trash2,
+  Unlink,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
 
 import {
   describeFieldErrors,
-  expandOccurrences,
   hasErrors,
   initialWellbeing,
   toPreferencesUpdate,
   validateWellbeing,
-  type CommitmentDraft,
   type FieldErrors,
   type WellbeingDraft,
+  type WellbeingErrorField,
 } from "@/components/features/onboarding/onboarding-model";
-import {
-  StepCommitments,
-  type CommitmentFailure,
-} from "@/components/features/onboarding/step-commitments";
 import { PrivacySummaryTopics } from "@/components/features/onboarding/step-consent";
 import { StepWellbeing } from "@/components/features/onboarding/step-wellbeing";
-import { toDateKey, toLocalTimeHHMM } from "@/components/features/routine/schedule-utils";
+import { toLocalTimeHHMM } from "@/components/features/routine/schedule-utils";
 import { useSession } from "@/components/providers/session-provider";
+import { useTheme, type ThemeMode } from "@/components/providers/theme-provider";
 import { ErrorState } from "@/components/states/error-state";
 import { PageSkeleton } from "@/components/states/loading-state";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -49,7 +51,24 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ApiError, api, isApiError } from "@/lib/api";
-import type { ScheduleItemResponse, SessionPreferences } from "@/types/api";
+import { cn } from "@/lib/utils";
+import type {
+  ScheduleItemResponse,
+  SessionDevicesResponse,
+  SessionPreferences,
+} from "@/types/api";
+
+import { DevicePairingDialog } from "./device-pairing-dialog";
+
+const THEME_OPTIONS: ReadonlyArray<{
+  value: ThemeMode;
+  label: string;
+  icon: typeof Sun;
+}> = [
+  { value: "light", label: "Claro", icon: Sun },
+  { value: "dark", label: "Escuro", icon: Moon },
+  { value: "system", label: "Automático", icon: Monitor },
+];
 
 function toMinutes(hhmm: string): number {
   const [h, m] = hhmm.split(":").map(Number);
@@ -74,7 +93,7 @@ function itemOverlapsSleep(
   return startMin < sEnd || endMin > sStart;
 }
 
-function formatConsentDate(iso: string | null): string | null {
+function formatDateTime(iso: string | null): string | null {
   if (!iso) return null;
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return null;
@@ -86,6 +105,10 @@ function formatConsentDate(iso: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+function isMobileLabel(label: string): boolean {
+  return /(celular|iphone|android|mobile|tablet|ipad)/i.test(label);
 }
 
 export function SettingsView() {
@@ -104,9 +127,9 @@ export function SettingsView() {
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-4 pt-6 pb-8 lg:py-10">
       <header className="flex flex-col gap-1">
-        <h1 className="text-2xl font-semibold lg:text-3xl">Ajustes</h1>
+        <h1 className="text-2xl font-semibold text-balance lg:text-3xl">Ajustes</h1>
         <p className="text-sm text-muted-foreground">
-          Edite as preferências da sua rotina, sono protegido e gerencie sua privacidade.
+          Personalize sono, ritmo de estudo, aparência e gerencie sua privacidade.
         </p>
       </header>
 
@@ -122,23 +145,84 @@ export function SettingsView() {
 }
 
 function AuthenticatedSettings({ preferences }: { preferences: SessionPreferences }) {
-  const { setPreferences, revokeSession, refresh } = useSession();
+  const { setPreferences, logoutSession, revokeSession, refresh } = useSession();
+  const { theme, setTheme } = useTheme();
   const router = useRouter();
 
   const [wellbeing, setWellbeing] = useState<WellbeingDraft>(() => initialWellbeing(preferences));
-  const [wellbeingErrors, setWellbeingErrors] = useState<FieldErrors<keyof WellbeingDraft>>({});
+  const [overloadConfirmed, setOverloadConfirmed] = useState(false);
+  const [wellbeingErrors, setWellbeingErrors] = useState<FieldErrors<WellbeingErrorField>>({});
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<ApiError | null>(null);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
   const [sleepCollisions, setSleepCollisions] = useState<string[]>([]);
 
-  // Modal secundário para adicionar compromissos recorrentes sem passar por LGPD
-  const [recurringOpen, setRecurringOpen] = useState(false);
+  // Dispositivos conectados e pareamento multiplataforma
+  const [devicesData, setDevicesData] = useState<SessionDevicesResponse | null>(null);
+  const [devicesLoading, setDevicesLoading] = useState(true);
+  const [devicesError, setDevicesError] = useState<string | null>(null);
+  const [devicesNotice, setDevicesNotice] = useState<string | null>(null);
+  const [pairingOpen, setPairingOpen] = useState(false);
+  const [revokingOthers, setRevokingOthers] = useState(false);
+
+  // Modal de logout apenas deste dispositivo
+  const [logoutOpen, setLogoutOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
 
   // Modal de revogação LGPD + exclusão completa dos dados
   const [revokeOpen, setRevokeOpen] = useState(false);
   const [revoking, setRevoking] = useState(false);
   const [revokeError, setRevokeError] = useState<string | null>(null);
+
+  const reloadDevices = useCallback(async () => {
+    setDevicesLoading(true);
+    setDevicesError(null);
+    try {
+      const res = await api.sessions.listDevices();
+      setDevicesData(res);
+    } catch (error) {
+      if (isApiError(error) && (error.kind === "unauthorized" || error.kind === "forbidden")) {
+        void refresh();
+        return;
+      }
+      setDevicesError(
+        isApiError(error)
+          ? error.message
+          : "Não foi possível carregar os dispositivos conectados.",
+      );
+    } finally {
+      setDevicesLoading(false);
+    }
+  }, [refresh]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api.sessions
+      .listDevices(controller.signal)
+      .then((res) => {
+        setDevicesData(res);
+        setDevicesError(null);
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        if (isApiError(error) && (error.kind === "unauthorized" || error.kind === "forbidden")) {
+          void refresh();
+          return;
+        }
+        setDevicesError(
+          isApiError(error)
+            ? error.message
+            : "Não foi possível carregar os dispositivos conectados.",
+        );
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setDevicesLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, [refresh]);
 
   const initialDraft = useMemo(() => initialWellbeing(preferences), [preferences]);
   const isDirty =
@@ -149,7 +233,7 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
     wellbeing.bufferMinutes !== initialDraft.bufferMinutes;
 
   async function handleSavePreferences() {
-    const errors = validateWellbeing(wellbeing);
+    const errors = validateWellbeing(wellbeing, { overloadConfirmed });
     setWellbeingErrors(errors);
     if (hasErrors(errors)) return;
 
@@ -198,6 +282,50 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
     }
   }
 
+  async function handleRevokeOtherDevices() {
+    setRevokingOthers(true);
+    setDevicesError(null);
+    setDevicesNotice(null);
+    try {
+      const result = await api.sessions.revokeOtherDevices();
+      const message =
+        result.revoked_count === 1
+          ? "1 outro dispositivo foi desconectado."
+          : `${result.revoked_count} outros dispositivos foram desconectados.`;
+      setDevicesNotice(message);
+      await reloadDevices();
+    } catch (error) {
+      if (isApiError(error) && (error.kind === "unauthorized" || error.kind === "forbidden")) {
+        void refresh();
+        return;
+      }
+      setDevicesError(
+        isApiError(error)
+          ? error.message
+          : "Não foi possível desconectar os outros dispositivos agora.",
+      );
+    } finally {
+      setRevokingOthers(false);
+    }
+  }
+
+  async function handleLogoutCurrentDevice() {
+    setLoggingOut(true);
+    setLogoutError(null);
+    try {
+      await logoutSession();
+      setLogoutOpen(false);
+      router.replace("/onboarding");
+    } catch (error) {
+      setLogoutError(
+        isApiError(error)
+          ? error.message
+          : "Não foi possível sair deste dispositivo agora. Tente novamente.",
+      );
+      setLoggingOut(false);
+    }
+  }
+
   async function handleRevokeConsent() {
     setRevoking(true);
     setRevokeError(null);
@@ -215,17 +343,18 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
     }
   }
 
-  const consentDate = formatConsentDate(preferences.consent_timestamp);
+  const consentDate = formatDateTime(preferences.consent_timestamp);
+  const devicesTotal = devicesData?.total ?? 0;
 
   return (
     <div className="flex flex-col gap-6">
-      {/* Card 1 — Preferências editáveis */}
+      {/* Card 1 — Sono, ritmo e aparência */}
       <Card>
         <CardHeader>
-          <CardTitle>Sono e ritmo de estudo</CardTitle>
+          <CardTitle>Sono, ritmo e aparência</CardTitle>
           <CardDescription>
-            Ajuste apenas o que você já configurou: fuso horário, sono protegido e duração dos
-            blocos de estudo.
+            Ajuste seu fuso horário, sono protegido, duração dos blocos de estudo e o tema do
+            aplicativo.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-5">
@@ -233,13 +362,28 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
             draft={wellbeing}
             onChange={(patch) => {
               const merged = { ...wellbeing, ...patch };
+              const sleepChanged =
+                patch.sleepStart !== undefined || patch.sleepEnd !== undefined;
+              const nextConfirmed = sleepChanged ? false : overloadConfirmed;
+              if (sleepChanged) setOverloadConfirmed(false);
               setWellbeing(merged);
               setSaveSuccess(null);
               if (hasErrors(wellbeingErrors)) {
-                setWellbeingErrors(validateWellbeing(merged));
+                setWellbeingErrors(
+                  validateWellbeing(merged, { overloadConfirmed: nextConfirmed }),
+                );
               }
             }}
             errors={wellbeingErrors}
+            overloadConfirmed={overloadConfirmed}
+            onOverloadConfirmedChange={(checked) => {
+              setOverloadConfirmed(checked);
+              if (hasErrors(wellbeingErrors)) {
+                setWellbeingErrors(
+                  validateWellbeing(wellbeing, { overloadConfirmed: checked }),
+                );
+              }
+            }}
           />
 
           {saveSuccess ? (
@@ -256,7 +400,11 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
               <AlertDescription className="space-y-2">
                 <p>
                   Os itens abaixo já estavam na sua agenda e agora invadem a faixa de sono
-                  protegido ({wellbeing.sleepStart}–{wellbeing.sleepEnd}):
+                  protegido (
+                  <span className="font-mono tabular-nums">
+                    {wellbeing.sleepStart}–{wellbeing.sleepEnd}
+                  </span>
+                  ):
                 </p>
                 <ul className="list-disc pl-5">
                   {sleepCollisions.slice(0, 5).map((label) => (
@@ -288,60 +436,89 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
             </Alert>
           ) : null}
 
-          <div className="flex flex-col gap-2 border-t pt-4 sm:flex-row sm:justify-end">
+          <div className="flex flex-col-reverse gap-2 border-t pt-4 sm:flex-row sm:items-center sm:justify-end">
             <Button
               type="button"
               size="lg"
               disabled={!isDirty || saving}
               onClick={() => void handleSavePreferences()}
             >
-              {saving ? <Loader2 aria-hidden className="animate-spin" /> : <Check aria-hidden />}
+              {saving ? (
+                <Loader2 aria-hidden className="animate-spin motion-reduce:animate-none" />
+              ) : (
+                <Check aria-hidden />
+              )}
               {saving ? "Salvando…" : "Salvar preferências"}
             </Button>
           </div>
-        </CardContent>
-      </Card>
 
-      {/* Card 2 — Atalhos da rotina e persistência */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Rotina e sessão</CardTitle>
-          <CardDescription>
-            Gerencie seus compromissos e metas ou cadastre novas disciplinas recorrentes.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-4">
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <Button asChild variant="outline" className="min-h-11">
-              <Link href="/">
-                <CalendarDays aria-hidden />
-                Gerenciar agenda e metas
-              </Link>
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              className="h-auto min-h-11 whitespace-normal py-2.5 text-center"
-              onClick={() => setRecurringOpen(true)}
+          <section aria-labelledby="appearance-heading" className="flex flex-col gap-3 border-t pt-5">
+            <div className="flex flex-col gap-0.5">
+              <h2 id="appearance-heading" className="text-sm font-medium text-foreground">
+                Aparência
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Escolha o tema aplicado imediatamente neste navegador.
+              </p>
+            </div>
+
+            <div
+              role="radiogroup"
+              aria-labelledby="appearance-heading"
+              className="grid grid-cols-3 gap-1 rounded-lg border bg-background p-1"
             >
-              <Plus aria-hidden className="shrink-0" />
-              Adicionar compromissos recorrentes
-            </Button>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Sua rotina fica salva automaticamente neste navegador por até 30 dias, sem conta nem
-            senha. Se abrir em outro dispositivo ou aba anônima, será iniciada uma nova sessão.
-          </p>
+              {THEME_OPTIONS.map((option, idx) => {
+                const active = theme === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => setTheme(option.value)}
+                    onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => {
+                      if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+                        return;
+                      }
+                      event.preventDefault();
+                      const delta =
+                        event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1;
+                      const nextIndex =
+                        (idx + delta + THEME_OPTIONS.length) % THEME_OPTIONS.length;
+                      const nextOpt = THEME_OPTIONS[nextIndex];
+                      if (nextOpt) {
+                        setTheme(nextOpt.value);
+                        const buttons =
+                          event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+                            '[role="radio"]',
+                          );
+                        buttons?.[nextIndex]?.focus();
+                      }
+                    }}
+                    className={cn(
+                      "flex min-h-11 cursor-pointer flex-col items-center justify-center gap-1 rounded-md px-2 py-2 text-xs font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:flex-row sm:gap-2 sm:px-3 sm:text-sm",
+                      active
+                        ? "bg-accent text-accent-foreground shadow-xs"
+                        : "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
+                    )}
+                  >
+                    <option.icon aria-hidden className="size-4 shrink-0" />
+                    <span>{option.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
         </CardContent>
       </Card>
 
-      {/* Card 3 — Privacidade & LGPD (sem checkbox desmarcável) */}
+      {/* Card 2 — Sessão e privacidade (sem checkbox desmarcável) */}
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <CardTitle className="flex items-center gap-2">
               <ShieldCheck aria-hidden className="size-5 text-primary" />
-              Privacidade e LGPD
+              Sessão e privacidade
             </CardTitle>
             <Badge variant="success">Consentimento ativo</Badge>
           </div>
@@ -353,6 +530,139 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           <p className="text-sm text-muted-foreground">
+            Sua rotina fica salva automaticamente neste navegador por até 30 dias, sem conta nem
+            senha. Você pode conectá-la em outros dispositivos usando um código temporário.
+          </p>
+
+          {/* Dispositivos conectados e acesso multiplataforma */}
+          <section
+            aria-labelledby="devices-heading"
+            className="flex flex-col gap-3 rounded-xl border bg-muted/20 p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-col gap-0.5">
+                <h2 id="devices-heading" className="text-sm font-medium text-foreground">
+                  Dispositivos conectados
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  {devicesLoading && !devicesData
+                    ? "Verificando dispositivos…"
+                    : devicesTotal === 1
+                      ? "1 dispositivo conectado a esta rotina"
+                      : `${devicesTotal} dispositivos conectados a esta rotina`}
+                </p>
+              </div>
+              {devicesData ? (
+                <Badge variant="secondary" className="tabular-nums">
+                  {devicesTotal} {devicesTotal === 1 ? "aparelho" : "aparelhos"}
+                </Badge>
+              ) : null}
+            </div>
+
+            {devicesData && devicesData.devices.length > 0 ? (
+              <ul className="divide-y rounded-lg border bg-card">
+                {devicesData.devices.map((device) => {
+                  const Icon = isMobileLabel(device.device_label) ? Smartphone : Laptop;
+                  const lastUsed = formatDateTime(device.last_used_at);
+                  return (
+                    <li
+                      key={device.device_id}
+                      className="flex items-center justify-between gap-3 px-3 py-2.5"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Icon
+                          aria-hidden
+                          className="size-4 shrink-0 text-muted-foreground"
+                        />
+                        <div className="min-w-0">
+                          <p
+                            title={device.device_label}
+                            className="truncate text-sm font-medium text-foreground"
+                          >
+                            {device.device_label}
+                          </p>
+                          {lastUsed ? (
+                            <p className="text-xs text-muted-foreground tabular-nums">
+                              Último acesso em {lastUsed}
+                            </p>
+                          ) : null}
+                        </div>
+                      </div>
+                      {device.is_current ? (
+                        <Badge variant="outline" className="shrink-0">
+                          Este aparelho
+                        </Badge>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+
+            {devicesNotice ? (
+              <Alert variant="success">
+                <Check aria-hidden />
+                <AlertDescription>{devicesNotice}</AlertDescription>
+              </Alert>
+            ) : null}
+
+            {devicesError ? (
+              <Alert variant="destructive">
+                <ShieldAlert aria-hidden />
+                <AlertDescription>{devicesError}</AlertDescription>
+              </Alert>
+            ) : null}
+
+            <div className="flex flex-col gap-2 pt-1 sm:flex-row sm:flex-wrap">
+              <Button
+                type="button"
+                variant="secondary"
+                className="min-h-11"
+                onClick={() => {
+                  setDevicesNotice(null);
+                  setPairingOpen(true);
+                }}
+              >
+                <QrCode aria-hidden className="shrink-0" />
+                Conectar outro dispositivo
+              </Button>
+
+              {devicesTotal > 1 ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11"
+                  disabled={revokingOthers}
+                  onClick={() => void handleRevokeOtherDevices()}
+                >
+                  {revokingOthers ? (
+                    <Loader2
+                      aria-hidden
+                      className="shrink-0 animate-spin motion-reduce:animate-none"
+                    />
+                  ) : (
+                    <Unlink aria-hidden className="shrink-0" />
+                  )}
+                  {revokingOthers ? "Desconectando…" : "Desconectar outros dispositivos"}
+                </Button>
+              ) : null}
+
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={() => {
+                  setLogoutError(null);
+                  setLogoutOpen(true);
+                }}
+              >
+                <LogOut aria-hidden className="shrink-0" />
+                Sair só deste dispositivo
+              </Button>
+            </div>
+          </section>
+
+          <p className="text-sm text-muted-foreground">
             O uso do Vezo depende do seu consentimento explícito. Você pode consultar o resumo do
             tratamento de dados ou revogar seu consentimento apagando imediatamente toda a sessão.
           </p>
@@ -362,7 +672,7 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
               <span>Ver resumo do uso de dados</span>
               <ChevronDown
                 aria-hidden
-                className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
+                className="size-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none group-open:rotate-180"
               />
             </summary>
             <div className="pt-2 pb-3">
@@ -387,9 +697,76 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
         </CardContent>
       </Card>
 
+      {/* Modal de pareamento por QR Code + código curto */}
+      <DevicePairingDialog
+        open={pairingOpen}
+        onOpenChange={(open) => {
+          setPairingOpen(open);
+          if (!open) {
+            void reloadDevices();
+          }
+        }}
+        onSessionInvalidated={() => void refresh()}
+      />
+
+      {/* Modal de confirmação de saída apenas deste dispositivo */}
+      <Dialog open={logoutOpen} onOpenChange={(open) => !loggingOut && setLogoutOpen(open)}>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto overscroll-contain sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Sair só deste dispositivo?</DialogTitle>
+            <DialogDescription>
+              Apenas este navegador será desconectado. Sua rotina, compromissos e arquivos
+              continuam salvos nos outros dispositivos conectados.
+            </DialogDescription>
+          </DialogHeader>
+
+          {devicesTotal <= 1 ? (
+            <Alert variant="warning">
+              <AlertTriangle aria-hidden />
+              <AlertDescription>
+                Este é o único aparelho conectado agora. Se quiser continuar usando esta mesma
+                rotina depois, conecte outro dispositivo antes de sair.
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
+          {logoutError ? (
+            <Alert variant="destructive">
+              <ShieldAlert aria-hidden />
+              <AlertDescription>{logoutError}</AlertDescription>
+            </Alert>
+          ) : null}
+
+          <DialogFooter className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              disabled={loggingOut}
+              onClick={() => setLogoutOpen(false)}
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              className="min-h-11"
+              disabled={loggingOut}
+              onClick={() => void handleLogoutCurrentDevice()}
+            >
+              {loggingOut ? (
+                <Loader2 aria-hidden className="animate-spin motion-reduce:animate-none" />
+              ) : (
+                <LogOut aria-hidden />
+              )}
+              {loggingOut ? "Saindo…" : "Sair deste dispositivo"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Modal de confirmação de revogação LGPD */}
       <Dialog open={revokeOpen} onOpenChange={(open) => !revoking && setRevokeOpen(open)}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto overscroll-contain sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Revogar consentimento e apagar dados?</DialogTitle>
             <DialogDescription>
@@ -430,148 +807,16 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
               disabled={revoking}
               onClick={() => void handleRevokeConsent()}
             >
-              {revoking ? <Loader2 aria-hidden className="animate-spin" /> : <Trash2 aria-hidden />}
+              {revoking ? (
+                <Loader2 aria-hidden className="animate-spin motion-reduce:animate-none" />
+              ) : (
+                <Trash2 aria-hidden />
+              )}
               {revoking ? "Apagando dados…" : "Apagar meus dados e sair"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      {/* Modal secundário para cadastrar compromissos recorrentes */}
-      <RecurringCommitmentsDialog
-        open={recurringOpen}
-        onOpenChange={setRecurringOpen}
-        preferences={preferences}
-      />
     </div>
-  );
-}
-
-function RecurringCommitmentsDialog({
-  open,
-  onOpenChange,
-  preferences,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  preferences: SessionPreferences;
-}) {
-  const [today] = useState(() => new Date());
-  const todayKey = toDateKey(today, preferences.timezone);
-  const [commitments, setCommitments] = useState<CommitmentDraft[]>([]);
-  const [editing, setEditing] = useState<CommitmentDraft | null>(null);
-  const [savedKeys, setSavedKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const [failures, setFailures] = useState<Record<string, CommitmentFailure>>({});
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  function resetAndClose() {
-    setCommitments([]);
-    setEditing(null);
-    setSavedKeys(new Set());
-    setFailures({});
-    setError(null);
-    onOpenChange(false);
-  }
-
-  async function handleSaveCommitments() {
-    if (editing) {
-      setError("Finalize ou cancele o compromisso aberto antes de salvar.");
-      return;
-    }
-    const pending = expandOccurrences(commitments, preferences.timezone, today).filter(
-      (occ) => !savedKeys.has(occ.key),
-    );
-    if (pending.length === 0) {
-      resetAndClose();
-      return;
-    }
-
-    setSubmitting(true);
-    setError(null);
-    const saved = new Set(savedKeys);
-    const found: Record<string, CommitmentFailure> = {};
-
-    for (const occurrence of pending) {
-      try {
-        await api.schedule.create(occurrence.payload);
-        saved.add(occurrence.key);
-      } catch (cause) {
-        const apiError = isApiError(cause)
-          ? cause
-          : new ApiError(0, "unknown", "Não foi possível salvar este compromisso.");
-        const isSleep =
-          apiError.kind === "conflict" && apiError.message.toLowerCase().includes("sono");
-        const previous = found[occurrence.commitmentId];
-        found[occurrence.commitmentId] = {
-          labels: [...(previous?.labels ?? []), occurrence.slotLabel],
-          message: apiError.message,
-          kind: isSleep ? "sleep" : apiError.kind === "validation" ? "validation" : "other",
-        };
-      }
-    }
-
-    setSavedKeys(saved);
-    setFailures(found);
-    setSubmitting(false);
-
-    if (saved.size > savedKeys.size) {
-      window.dispatchEvent(new Event("vezo:schedule-updated"));
-    }
-
-    if (Object.keys(found).length === 0) {
-      resetAndClose();
-    }
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={(next) => !submitting && (next ? onOpenChange(true) : resetAndClose())}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>Adicionar compromissos recorrentes</DialogTitle>
-          <DialogDescription>
-            Cadastre disciplinas semanais ou eventos extras. Os itens já salvos na sua agenda
-            permanecem intactos.
-          </DialogDescription>
-        </DialogHeader>
-
-        <StepCommitments
-          commitments={commitments}
-          defaultDateKey={todayKey}
-          onChange={setCommitments}
-          savedKeys={savedKeys}
-          failures={failures}
-          editing={editing}
-          onEditingChange={setEditing}
-        />
-
-        {error ? (
-          <Alert variant="destructive">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        ) : null}
-
-        <DialogFooter className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-          <Button
-            type="button"
-            variant="outline"
-            className="min-h-11"
-            disabled={submitting}
-            onClick={resetAndClose}
-          >
-            Fechar
-          </Button>
-          <Button
-            type="button"
-            className="min-h-11"
-            disabled={submitting || commitments.length === 0 || editing !== null}
-            onClick={() => void handleSaveCommitments()}
-          >
-            {submitting ? <Loader2 aria-hidden className="animate-spin" /> : <Check aria-hidden />}
-            {submitting ? "Salvando…" : "Salvar na agenda"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }

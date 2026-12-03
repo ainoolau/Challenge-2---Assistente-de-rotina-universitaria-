@@ -54,6 +54,8 @@ O workflow `.github/workflows/docker-publish.yml` constrói o `Dockerfile` (`PRE
 - `ghcr.io/ainoolau/vezo-api:<git-sha>`
 
 > **Configuração única no GitHub Packages:** após a primeira execução verde do workflow em **Actions**, abra `https://github.com/ainoolau?tab=packages` → pacote **`vezo-api`** → **Package settings → Change visibility → Public** para que o Azure Container Apps baixe a imagem sem exigir credencial privada.
+>
+> **Deploy automático no Azure Container Apps (anti-drift Vercel ↔ Azure):** o job `deploy-azure` do workflow `.github/workflows/docker-publish.yml` atualiza automaticamente o `vezo-api` com a tag imutável `ghcr.io/ainoolau/vezo-api:<git-sha>` e executa `scripts/smoke_e2e.py` (incluindo `DELETE /sessions/me`) sempre que os 3 secrets OIDC estiverem configurados em **Settings → Secrets and variables → Actions**: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` e `AZURE_SUBSCRIPTION_ID` (além das variables opcionais `AZURE_RESOURCE_GROUP`, `AZURE_CONTAINERAPP_NAME` e `VEZO_PUBLIC_API_URL`). Em `GET /api/health`, confirme `git_sha` atualizado e `db_persistent: true`.
 
 ---
 

@@ -20,6 +20,7 @@ import type {
   DocumentUploadResponse,
   HealthResponse,
   OptimizeScheduleRequest,
+  PairingCodeResponse,
   PreferencesUpdateRequest,
   ProposalActionResponse,
   ReallocateScheduleRequest,
@@ -31,10 +32,19 @@ import type {
   ScheduleItemUpdate,
   ScheduleListQuery,
   ScheduleListResponse,
+  ScheduleMutationScope,
   ScheduleProposalResponse,
+  ScheduleRuleCreate,
+  ScheduleRuleListResponse,
+  ScheduleRuleResponse,
+  ScheduleRuleUpdate,
   SessionCreateRequest,
+  SessionDevicesResponse,
+  SessionLinkRequest,
+  SessionLogoutResponse,
   SessionPreferences,
   SessionResponse,
+  SessionRevokeOthersResponse,
   SessionRevokeResponse,
   StudyGoal,
   ValidationErrorItem,
@@ -120,6 +130,14 @@ function toFieldErrors(items: ValidationErrorItem[]): FieldError[] {
 
 async function toApiError(response: Response): Promise<ApiError> {
   const kind = kindFromStatus(response.status);
+  if (response.status === 405) {
+    return new ApiError(
+      response.status,
+      kind,
+      "Esta operação não está disponível na versão atual do servidor. Atualize o app ou tente novamente.",
+    );
+  }
+
   let body: Partial<ApiErrorBody> | null = null;
   try {
     body = (await response.json()) as Partial<ApiErrorBody>;
@@ -135,6 +153,15 @@ async function toApiError(response: Response): Promise<ApiError> {
       kind,
       fieldErrors[0]?.message ?? DEFAULT_MESSAGES[kind],
       fieldErrors,
+    );
+  }
+  if (response.status === 429) {
+    return new ApiError(
+      response.status,
+      kind,
+      typeof detail === "string" && detail
+        ? detail
+        : "Muitas tentativas em sequência. Aguarde alguns instantes e tente novamente.",
     );
   }
   // 409/404/400 trazem mensagens de domínio já em português, seguras para exibir.
@@ -263,6 +290,18 @@ export const api = {
       apiRequest<SessionResponse>("/sessions/me", { signal }),
     revoke: () =>
       apiRequest<SessionRevokeResponse>("/sessions/me", { method: "DELETE" }),
+    createPairingCode: () =>
+      apiRequest<PairingCodeResponse>("/sessions/pairing-code", { method: "POST" }),
+    link: (body: SessionLinkRequest) =>
+      apiRequest<SessionResponse>("/sessions/link", { method: "POST", body }),
+    listDevices: (signal?: AbortSignal) =>
+      apiRequest<SessionDevicesResponse>("/sessions/devices", { signal }),
+    revokeOtherDevices: () =>
+      apiRequest<SessionRevokeOthersResponse>("/sessions/devices/others", {
+        method: "DELETE",
+      }),
+    logout: () =>
+      apiRequest<SessionLogoutResponse>("/sessions/logout", { method: "POST" }),
   },
 
   preferences: {
@@ -285,15 +324,57 @@ export const api = {
     update: (
       itemId: string,
       body: ScheduleItemUpdate,
-      options?: { forceFixed?: boolean },
+      options?: { forceFixed?: boolean; scope?: ScheduleMutationScope },
     ) =>
       apiRequest<ScheduleItemResponse>(`/schedule/${enc(itemId)}`, {
         method: "PATCH",
         body,
+        query: {
+          force_fixed: options?.forceFixed ? "true" : undefined,
+          scope: options?.scope,
+        },
+      }),
+    remove: (
+      itemId: string,
+      options?: { forceFixed?: boolean; scope?: ScheduleMutationScope },
+    ) =>
+      apiRequest<void>(`/schedule/${enc(itemId)}`, {
+        method: "DELETE",
+        query: {
+          force_fixed: options?.forceFixed ? "true" : undefined,
+          scope: options?.scope,
+        },
+      }),
+    delete: (
+      itemId: string,
+      options?: { forceFixed?: boolean; scope?: ScheduleMutationScope },
+    ) =>
+      apiRequest<void>(`/schedule/${enc(itemId)}`, {
+        method: "DELETE",
+        query: {
+          force_fixed: options?.forceFixed ? "true" : undefined,
+          scope: options?.scope,
+        },
+      }),
+    listRules: (signal?: AbortSignal) =>
+      apiRequest<ScheduleRuleListResponse>("/schedule/rules", { signal }),
+    createRule: (body: ScheduleRuleCreate) =>
+      apiRequest<ScheduleRuleResponse>("/schedule/rules", {
+        method: "POST",
+        body,
+      }),
+    updateRule: (
+      ruleId: string,
+      body: ScheduleRuleUpdate,
+      options?: { forceFixed?: boolean },
+    ) =>
+      apiRequest<ScheduleRuleResponse>(`/schedule/rules/${enc(ruleId)}`, {
+        method: "PATCH",
+        body,
         query: options?.forceFixed ? { force_fixed: "true" } : undefined,
       }),
-    remove: (itemId: string, options?: { forceFixed?: boolean }) =>
-      apiRequest<void>(`/schedule/${enc(itemId)}`, {
+    deleteRule: (ruleId: string, options?: { forceFixed?: boolean }) =>
+      apiRequest<void>(`/schedule/rules/${enc(ruleId)}`, {
         method: "DELETE",
         query: options?.forceFixed ? { force_fixed: "true" } : undefined,
       }),

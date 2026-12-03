@@ -4,39 +4,56 @@ import {
   Briefcase,
   Bus,
   CheckCircle2,
+  FileText,
   Flag,
   GraduationCap,
+  Image as ImageIcon,
+  Mic,
+  Paperclip,
   Pencil,
   Plus,
   ShieldAlert,
   Trash2,
   Wand2,
+  X,
 } from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { TimePickerField } from "@/components/ui/time-picker-field";
+import {
+  ACCEPTED_EXTENSIONS,
+  MAX_ONBOARDING_FILES,
+  formatFileSize,
+  isAudioFile,
+  isImageFile,
+  validateUploadFile,
+} from "@/lib/file-validation";
 import { cn } from "@/lib/utils";
 
+import {
+  FlexibleDaysOverrideSection,
+  RecurrencePeriodField,
+  WeekdayToggleGrid,
+} from "../routine/recurrence-fields";
 import { MODALITY_LABELS, MODALITY_OPTIONS } from "../routine/schedule-utils";
 import { ChoiceGroup, FieldMessage } from "./onboarding-fields";
 import {
   FREQUENCY_OPTIONS,
   KIND_LABEL,
   KIND_OPTIONS,
-  WEEKDAYS,
-  commitmentOccurrenceKeys,
   emptyCommitment,
   exampleScenario,
   formatBuffersLabel,
-  formatCommitmentSchedule,
-  formatWeekdays,
+  formatCommitmentSummary,
+  formatRecurrencePeriod,
   hasErrors,
-  occurrenceKey,
   validateCommitment,
+  type CommitmentDayOverride,
   type CommitmentDraft,
   type CommitmentField,
   type CommitmentKind,
@@ -74,6 +91,15 @@ interface StepCommitmentsProps {
   /** Compromisso aberto no editor (estado elevado para o wizard bloquear "Continuar"). */
   editing: CommitmentDraft | null;
   onEditingChange: (draft: CommitmentDraft | null) => void;
+  /** Anexos opcionais para envio ao finalizar o onboarding (até 5 arquivos). */
+  attachments?: File[];
+  onAttachmentsChange?: (next: File[]) => void;
+}
+
+function attachmentIcon(filename: string) {
+  if (isImageFile(filename)) return ImageIcon;
+  if (isAudioFile(filename)) return Mic;
+  return FileText;
 }
 
 /** Etapa 3 — Compromissos fixos e compromissos pontuais com data. */
@@ -85,8 +111,12 @@ export function StepCommitments({
   failures,
   editing,
   onEditingChange: setEditing,
+  attachments,
+  onAttachmentsChange,
 }: StepCommitmentsProps) {
   const isNew = editing ? !commitments.some((c) => c.id === editing.id) : false;
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [attachmentWarning, setAttachmentWarning] = useState<string | null>(null);
 
   function save(draft: CommitmentDraft) {
     onChange(
@@ -95,9 +125,40 @@ export function StepCommitments({
     setEditing(null);
   }
 
-  function savedDays(commitment: CommitmentDraft): number[] {
-    if (commitment.frequency !== "weekly") return [];
-    return commitment.weekdays.filter((d) => savedKeys.has(occurrenceKey(commitment.id, d)));
+  function handleAttachmentsSelected(event: ChangeEvent<HTMLInputElement>) {
+    const picked = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (!onAttachmentsChange || !attachments || picked.length === 0) return;
+
+    const next = [...attachments];
+    const warnings: string[] = [];
+
+    for (const file of picked) {
+      if (next.some((existing) => existing.name === file.name)) {
+        warnings.push(`"${file.name}" já está na lista.`);
+        continue;
+      }
+      const validation = validateUploadFile(file, {
+        existingFilenames: next.map((item) => item.name),
+        maxFiles: MAX_ONBOARDING_FILES,
+        limitReachedMessage: `Você pode anexar até ${MAX_ONBOARDING_FILES} arquivos no onboarding. Os demais podem ser enviados depois em Meus Arquivos.`,
+      });
+      if (!validation.ok) {
+        warnings.push(`${file.name}: ${validation.message}`);
+        if (validation.reason === "limit_reached") break;
+        continue;
+      }
+      next.push(file);
+    }
+
+    onAttachmentsChange(next);
+    setAttachmentWarning(warnings.length > 0 ? warnings.join(" ") : null);
+  }
+
+  function removeAttachment(filename: string) {
+    if (!onAttachmentsChange || !attachments) return;
+    onAttachmentsChange(attachments.filter((file) => file.name !== filename));
+    setAttachmentWarning(null);
   }
 
   return (
@@ -110,11 +171,16 @@ export function StepCommitments({
       {commitments.length === 0 ? null : (
         <ul className="flex flex-col gap-2" aria-label="Compromissos cadastrados">
           {commitments.map((commitment) => {
-            const allKeys = commitmentOccurrenceKeys(commitment);
-            const saved = savedDays(commitment);
-            const savedCount = allKeys.filter((k) => savedKeys.has(k)).length;
-            const fullySaved = allKeys.length > 0 && savedCount === allKeys.length;
+            const fullySaved = savedKeys.has(commitment.id);
             const failure = failures[commitment.id];
+            const periodLabel = formatRecurrencePeriod(commitment);
+            const buffersLabel =
+              !commitment.hasFlexibleDays && commitment.modality !== "remoto"
+                ? formatBuffersLabel(
+                    commitment.bufferBeforeMinutes,
+                    commitment.bufferAfterMinutes,
+                  )
+                : null;
             if (editing?.id === commitment.id) return null;
             return (
               <li
@@ -130,30 +196,13 @@ export function StepCommitments({
                     <span className="flex flex-wrap items-center gap-1.5 text-xs font-medium">
                       <span aria-hidden>{KIND_ICON[commitment.kind]}</span>
                       <span>{KIND_LABEL[commitment.kind]}</span>
-                      {commitment.modality !== "presencial" ? (
-                        <span>· {MODALITY_LABELS[commitment.modality]}</span>
-                      ) : null}
-                      {commitment.modality !== "remoto" &&
-                      formatBuffersLabel(
-                        commitment.bufferBeforeMinutes,
-                        commitment.bufferAfterMinutes,
-                      ) ? (
-                        <span>
-                          ·{" "}
-                          {formatBuffersLabel(
-                            commitment.bufferBeforeMinutes,
-                            commitment.bufferAfterMinutes,
-                          )}
-                        </span>
-                      ) : null}
+                      <span>· {periodLabel}</span>
+                      {buffersLabel ? <span>· {buffersLabel}</span> : null}
                       {commitment.allowOverlap ? <span>· Paralelo</span> : null}
                     </span>
                     <span className="line-clamp-2 font-semibold">{commitment.label}</span>
                     <span className="font-mono text-sm tabular-nums">
-                      {formatCommitmentSchedule(commitment)} ·{" "}
-                      <span className="whitespace-nowrap">
-                        {commitment.startTime} – {commitment.endTime}
-                      </span>
+                      {formatCommitmentSummary(commitment)}
                     </span>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
@@ -173,31 +222,25 @@ export function StepCommitments({
                         >
                           <Pencil aria-hidden />
                         </Button>
-                        {savedCount === 0 ? (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => onChange(commitments.filter((c) => c.id !== commitment.id))}
-                            aria-label={`Remover ${commitment.label}`}
-                          >
-                            <Trash2 aria-hidden />
-                          </Button>
-                        ) : null}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => onChange(commitments.filter((c) => c.id !== commitment.id))}
+                          aria-label={`Remover ${commitment.label}`}
+                        >
+                          <Trash2 aria-hidden />
+                        </Button>
                       </>
                     )}
                   </div>
                 </div>
-                {saved.length > 0 && !fullySaved ? (
-                  <p className="text-xs">
-                    {formatWeekdays(saved)} já salvo(s). Alterações valem só para os dias restantes.
-                  </p>
-                ) : null}
                 {failure ? (
                   <p className="flex items-start gap-2 text-sm font-medium" role="status">
                     <ShieldAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
                     <span>
-                      {failure.labels.join(", ")}: {failure.message}
+                      {failure.labels.length > 0 ? `${failure.labels.join(", ")}: ` : ""}
+                      {failure.message}
                     </span>
                   </p>
                 ) : null}
@@ -212,7 +255,7 @@ export function StepCommitments({
           key={editing.id}
           initial={editing}
           isNew={isNew}
-          lockedWeekdays={savedDays(editing)}
+          defaultDateKey={defaultDateKey}
           onSave={save}
           onCancel={() => setEditing(null)}
         />
@@ -249,6 +292,95 @@ export function StepCommitments({
           </Button>
         </div>
       ) : null}
+
+      {attachments && onAttachmentsChange ? (
+        <section
+          aria-label="Anexar documentos acadêmicos (opcional)"
+          className="flex flex-col gap-3 rounded-lg border bg-card p-4"
+        >
+          <div className="flex flex-col gap-1">
+            <h3 className="text-sm font-semibold">
+              Tem grade horária, edital ou plano de ensino? Anexe agora (opcional)
+            </h3>
+            <p className="text-xs text-muted-foreground">
+              Envie até {MAX_ONBOARDING_FILES} arquivos (PDF, DOCX, TXT, imagem ou áudio; TXT até
+              1 MB, DOCX até 3 MB, demais até 4 MB). Você pode pular esta parte e enviar depois no
+              Chat.
+            </p>
+          </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept={ACCEPTED_EXTENSIONS}
+            onChange={handleAttachmentsSelected}
+            className="sr-only"
+            aria-label="Selecionar arquivos acadêmicos opcionais"
+          />
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={attachments.length >= MAX_ONBOARDING_FILES}
+            onClick={() => fileInputRef.current?.click()}
+            className="min-h-11 self-start"
+          >
+            <Paperclip aria-hidden />
+            {attachments.length > 0
+              ? `Anexar mais (${attachments.length}/${MAX_ONBOARDING_FILES})`
+              : "Anexar arquivos"}
+          </Button>
+
+          {attachmentWarning ? (
+            <Alert variant="warning">
+              <AlertDescription className="flex items-start justify-between gap-2 text-xs">
+                <span>{attachmentWarning}</span>
+                <button
+                  type="button"
+                  onClick={() => setAttachmentWarning(null)}
+                  aria-label="Fechar aviso de arquivo"
+                  className="shrink-0 rounded p-1 hover:bg-muted"
+                >
+                  <X aria-hidden className="size-3.5" />
+                </button>
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
+          {attachments.length > 0 ? (
+            <ul
+              className="flex flex-wrap gap-2"
+              aria-label="Arquivos selecionados para envio"
+            >
+              {attachments.map((file) => {
+                const Icon = attachmentIcon(file.name);
+                return (
+                  <li
+                    key={file.name}
+                    className="inline-flex max-w-full items-center gap-1.5 rounded-lg border bg-secondary/60 py-1 pr-1 pl-2.5 text-xs"
+                  >
+                    <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate font-medium">{file.name}</span>
+                    <span className="shrink-0 font-mono text-muted-foreground tabular-nums">
+                      ({formatFileSize(file.size)})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removeAttachment(file.name)}
+                      aria-label={`Remover ${file.name}`}
+                      className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      <X aria-hidden className="size-3.5" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
     </div>
   );
 }
@@ -256,13 +388,13 @@ export function StepCommitments({
 function CommitmentEditor({
   initial,
   isNew,
-  lockedWeekdays,
+  defaultDateKey,
   onSave,
   onCancel,
 }: {
   initial: CommitmentDraft;
   isNew: boolean;
-  lockedWeekdays: number[];
+  defaultDateKey: string;
   onSave: (draft: CommitmentDraft) => void;
   onCancel: () => void;
 }) {
@@ -276,6 +408,8 @@ function CommitmentEditor({
     date: useId(),
     dateError: useId(),
     weekdaysError: useId(),
+    untilError: useId(),
+    overridesError: useId(),
     modalityError: useId(),
     overlap: useId(),
     start: useId(),
@@ -288,12 +422,22 @@ function CommitmentEditor({
     bufferAfterError: useId(),
   };
 
+  function defaultOverrideFrom(source: CommitmentDraft): CommitmentDayOverride {
+    return {
+      startTime: source.startTime,
+      endTime: source.endTime,
+      modality: source.modality,
+      commuteBeforeMinutes: source.modality === "remoto" ? 0 : source.bufferBeforeMinutes,
+      commuteAfterMinutes: source.modality === "remoto" ? 0 : source.bufferAfterMinutes,
+    };
+  }
+
   function patch(next: Partial<CommitmentDraft>) {
     const merged = { ...draft, ...next };
     setDraft(merged);
     // Revalida só os campos que já mostravam erro, para não "gritar" enquanto digita.
     if (hasErrors(errors)) {
-      const fresh = validateCommitment(merged);
+      const fresh = validateCommitment(merged, { minDateKey: defaultDateKey });
       setErrors(
         Object.fromEntries(
           Object.entries(fresh).filter(([field]) => field in errors),
@@ -303,16 +447,22 @@ function CommitmentEditor({
   }
 
   function toggleDay(day: number) {
-    if (lockedWeekdays.includes(day)) return;
+    const nextWeekdays = draft.weekdays.includes(day)
+      ? draft.weekdays.filter((d) => d !== day)
+      : [...draft.weekdays, day].sort((a, b) => a - b);
+
     patch({
-      weekdays: draft.weekdays.includes(day)
-        ? draft.weekdays.filter((d) => d !== day)
-        : [...draft.weekdays, day],
+      weekdays: nextWeekdays,
+      hasFlexibleDays: nextWeekdays.length >= 2 ? Boolean(draft.hasFlexibleDays) : false,
     });
   }
 
+  function handleToggleFlexible(checked: boolean) {
+    patch({ hasFlexibleDays: checked });
+  }
+
   function submit() {
-    const found = validateCommitment(draft);
+    const found = validateCommitment(draft, { minDateKey: defaultDateKey });
     setErrors(found);
     if (hasErrors(found)) {
       const first = found.label
@@ -346,7 +496,7 @@ function CommitmentEditor({
         onChange={(kind) =>
           patch({
             kind,
-            ...(kind === "other" && draft.weekdays.length === 0 ? { frequency: "once" } : {}),
+            ...(kind === "other" && draft.weekdays.length === 0 ? { recurrenceMode: "once" } : {}),
           })
         }
         errorId={ids.kindError}
@@ -363,7 +513,7 @@ function CommitmentEditor({
             draft.kind === "other"
               ? "Ex.: Consulta médica ou Prova de Cálculo"
               : draft.kind === "work"
-                ? "Ex.: Estágio ou Trabalho"
+                ? "Ex.: Estágio ou Residência"
                 : draft.kind === "commute"
                   ? "Ex.: Ônibus até a faculdade"
                   : "Ex.: Aula de Cálculo"
@@ -376,19 +526,17 @@ function CommitmentEditor({
         <FieldMessage id={ids.labelError}>{errors.label}</FieldMessage>
       </div>
 
-      {lockedWeekdays.length === 0 ? (
-        <ChoiceGroup
-          name={`freq-${initial.id}`}
-          legend="Frequência"
-          options={FREQUENCY_OPTIONS}
-          value={draft.frequency}
-          onChange={(frequency) => patch({ frequency })}
-          errorId={ids.freqError}
-          columns="two"
-        />
-      ) : null}
+      <ChoiceGroup
+        name={`freq-${initial.id}`}
+        legend="Frequência"
+        options={FREQUENCY_OPTIONS}
+        value={draft.recurrenceMode}
+        onChange={(recurrenceMode) => patch({ recurrenceMode })}
+        errorId={ids.freqError}
+        columns="two"
+      />
 
-      {draft.frequency === "once" ? (
+      {draft.recurrenceMode === "once" ? (
         <div className="flex flex-col gap-2">
           <Label htmlFor={ids.date}>Data</Label>
           <Input
@@ -402,42 +550,29 @@ function CommitmentEditor({
           <FieldMessage id={ids.dateError}>{errors.dateKey}</FieldMessage>
         </div>
       ) : (
-        <fieldset
-          className="flex flex-col gap-2"
-          aria-describedby={errors.weekdays ? ids.weekdaysError : undefined}
-        >
-          <legend className="mb-1 text-sm font-medium">Dias da semana</legend>
-          <div className="grid grid-cols-7 gap-1">
-            {WEEKDAYS.map((day, index) => {
-              const pressed = draft.weekdays.includes(index);
-              const locked = lockedWeekdays.includes(index);
-              return (
-                <button
-                  key={day.short}
-                  type="button"
-                  aria-pressed={pressed}
-                  aria-label={`${day.long}${locked ? " (já salvo)" : ""}`}
-                  disabled={locked}
-                  onClick={() => toggleDay(index)}
-                  className={cn(
-                    "flex h-11 items-center justify-center rounded-lg border text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-60",
-                    pressed
-                      ? "border-primary bg-primary text-primary-foreground"
-                      : "border-border bg-card hover:bg-muted",
-                  )}
-                >
-                  {day.short}
-                </button>
-              );
-            })}
-          </div>
-          <FieldMessage id={ids.weekdaysError}>{errors.weekdays}</FieldMessage>
-        </fieldset>
+        <div className="flex flex-col gap-4">
+          <WeekdayToggleGrid
+            selected={draft.weekdays}
+            onToggle={toggleDay}
+            error={errors.weekdays}
+            errorId={ids.weekdaysError}
+          />
+          <RecurrencePeriodField
+            durationWeeks={draft.durationWeeks}
+            untilDate={draft.untilDate}
+            minDateKey={defaultDateKey}
+            onChange={({ durationWeeks, untilDate }) => patch({ durationWeeks, untilDate })}
+            error={errors.untilDate}
+            errorId={ids.untilError}
+          />
+        </div>
       )}
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-2">
-          <Label htmlFor={ids.start}>Início</Label>
+          <Label htmlFor={ids.start}>
+            {draft.hasFlexibleDays ? "Início padrão" : "Início"}
+          </Label>
           <TimePickerField
             id={ids.start}
             label="Início"
@@ -449,7 +584,9 @@ function CommitmentEditor({
           <FieldMessage id={ids.startError}>{errors.startTime}</FieldMessage>
         </div>
         <div className="flex flex-col gap-2">
-          <Label htmlFor={ids.end}>Término</Label>
+          <Label htmlFor={ids.end}>
+            {draft.hasFlexibleDays ? "Término padrão" : "Término"}
+          </Label>
           <TimePickerField
             id={ids.end}
             label="Término"
@@ -464,7 +601,7 @@ function CommitmentEditor({
 
       <ChoiceGroup
         name={`modality-${initial.id}`}
-        legend="Modalidade"
+        legend={draft.hasFlexibleDays ? "Modalidade padrão" : "Modalidade"}
         description={
           draft.modality === "remoto"
             ? "Compromissos remotos não reservam tempo de deslocamento."
@@ -530,6 +667,26 @@ function CommitmentEditor({
             </FieldMessage>
           </div>
         </div>
+      ) : null}
+
+      {draft.recurrenceMode === "weekly" && draft.weekdays.length >= 2 ? (
+        <FlexibleDaysOverrideSection
+          weekdays={draft.weekdays}
+          enabled={Boolean(draft.hasFlexibleDays)}
+          overrides={draft.dayOverrides ?? {}}
+          defaults={defaultOverrideFrom(draft)}
+          onToggleEnabled={handleToggleFlexible}
+          onChangeOverride={(code, next) =>
+            patch({
+              dayOverrides: {
+                ...(draft.dayOverrides ?? {}),
+                [code]: next,
+              },
+            })
+          }
+          error={errors.dayOverrides}
+          errorId={ids.overridesError}
+        />
       ) : null}
 
       <label

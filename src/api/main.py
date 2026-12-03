@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import os
 import tempfile
+import threading
+import time as time_mod
 import urllib.request
+from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Literal, cast
 from zoneinfo import ZoneInfo
 
 from fastapi import (
@@ -53,6 +57,7 @@ from src.core.schemas import (
 from .dependencies import (
     SESSION_COOKIE_NAME,
     AuthenticatedSessionDep,
+    CurrentTokenDep,
     DefaultOrchestratorManager,
     OrchestratorProvider,
     ServiceUnavailableError,
@@ -63,7 +68,18 @@ from .document_import import (
     extract_schedule_from_document_text,
     read_private_document_text,
 )
-from .ics_export import build_calendar, filter_items_in_horizon
+from .ics_export import (
+    build_calendar,
+    default_recurring_export_horizon,
+    filter_items_in_horizon,
+)
+from .recurrence import (
+    PY_TO_WEEKDAY_CODE,
+    expand_rules_in_horizon,
+    parse_recurring_item_id,
+    resolve_recurring_occurrence,
+    validate_rule_against_sleep,
+)
 from .schedule_sync import SCHEDULE_MIRROR_SOURCE, ScheduleMirrorSyncer
 from .schemas import (
     ChatHistoryMessage,
@@ -75,9 +91,11 @@ from .schemas import (
     DocumentUploadResponse,
     HealthResponse,
     OptimizeScheduleRequest,
+    PairingCodeResponse,
     PreferencesUpdateRequest,
     ProposalActionResponse,
     ReallocateScheduleRequest,
+    RecurrenceDayEntry,
     ScheduleImportActionResponse,
     ScheduleImportExtractRequest,
     ScheduleImportFromMessageRequest,
@@ -88,19 +106,106 @@ from .schemas import (
     ScheduleItemUpdate,
     ScheduleListResponse,
     ScheduleProposalResponse,
+    ScheduleRuleCreate,
+    ScheduleRuleListResponse,
+    ScheduleRuleResponse,
+    ScheduleRuleUpdate,
     SessionCreateRequest,
+    SessionDeviceInfo,
+    SessionDevicesResponse,
+    SessionLinkRequest,
+    SessionLogoutResponse,
     SessionPreferences,
     SessionResponse,
+    SessionRevokeOthersResponse,
     SessionRevokeResponse,
 )
 from .storage import (
     ProposalStateError,
     VersionConflictError,
     VezoStore,
+    hash_session_token,
 )
 
 ICS_MAX_HORIZON_DAYS = 366
+SCHEDULE_MAX_HORIZON_DAYS = 62
+PLANNING_MAX_HORIZON_DAYS = 14
 DEFAULT_SESSION_COOKIE_MAX_AGE = 30 * 24 * 60 * 60  # 30 dias
+PAIRING_CODE_TTL_SECONDS = 300
+PAIRING_GENERATE_LIMIT = 5
+PAIRING_GENERATE_WINDOW_SECONDS = 300
+PAIRING_LINK_IP_LIMIT = 10
+PAIRING_LINK_GLOBAL_LIMIT = 60
+PAIRING_LINK_WINDOW_SECONDS = 300
+
+
+def _extract_client_ip(request: Request) -> str:
+    """Extrai IP real atrás de proxy reverso (Vercel + Azure Ingress)."""
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff:
+        for raw_part in xff.split(","):
+            candidate = raw_part.strip()
+            if not candidate:
+                continue
+            try:
+                return str(ipaddress.ip_address(candidate))
+            except ValueError:
+                continue
+    x_real_ip = request.headers.get("x-real-ip", "").strip()
+    if x_real_ip:
+        try:
+            return str(ipaddress.ip_address(x_real_ip))
+        except ValueError:
+            pass
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+class _SlidingWindowRateLimiter:
+    """Rate limiter leve em memória (sliding window, thread-safe)."""
+
+    def __init__(self, now_fn: Callable[[], float] | None = None) -> None:
+        self._now_fn = now_fn or time_mod.monotonic
+        self._lock = threading.Lock()
+        self._buckets: dict[str, deque[float]] = {}
+
+    def check_many(self, checks: list[tuple[str, int, int]]) -> tuple[bool, int]:
+        """Valida e registra atomicamente múltiplos baldes `(key, limit, window_s)`."""
+        with self._lock:
+            now = self._now_fn()
+            if len(self._buckets) > 10_000:
+                stale_keys = [
+                    k
+                    for k, q in self._buckets.items()
+                    if not q or (now - q[-1]) > PAIRING_LINK_WINDOW_SECONDS * 2
+                ]
+                for k in stale_keys:
+                    del self._buckets[k]
+
+            resolved: list[tuple[str, deque[float], int, int]] = []
+            for key, limit, window in checks:
+                bucket = self._buckets.get(key)
+                if bucket is None:
+                    bucket = deque()
+                    self._buckets[key] = bucket
+                cutoff = now - window
+                while bucket and bucket[0] <= cutoff:
+                    bucket.popleft()
+                resolved.append((key, bucket, limit, window))
+
+            max_retry = 0
+            for _key, bucket, limit, window in resolved:
+                if len(bucket) >= limit:
+                    retry = max(1, math.ceil(bucket[0] + window - now))
+                    if retry > max_retry:
+                        max_retry = retry
+            if max_retry > 0:
+                return False, max_retry
+
+            for _key, bucket, _limit, _window in resolved:
+                bucket.append(now)
+            return True, 0
 
 
 def _cookie_settings() -> tuple[bool, int]:
@@ -225,6 +330,49 @@ def _overlaps_protected_sleep(interval: Interval, prefs: SessionPreferences) -> 
     return any(overlaps(interval, sleep) for sleep in sleep_slots)
 
 
+def _default_schedule_horizon(now: datetime, timezone_name: str) -> Interval:
+    """Horizonte padrão `[hoje - 7d, hoje + 35d]` para expandir regras quando não informado."""
+    zone = ZoneInfo(timezone_name)
+    today = now.astimezone(zone).date()
+    return Interval(
+        start=datetime.combine(today - timedelta(days=7), time(0, 0), zone),
+        end=datetime.combine(today + timedelta(days=36), time(0, 0), zone),
+    )
+
+
+def _default_chat_horizon(now: datetime, timezone_name: str) -> Interval:
+    """Horizonte padrão de 14 dias a partir de hoje para expandir regras no chat."""
+    zone = ZoneInfo(timezone_name)
+    today = now.astimezone(zone).date()
+    return Interval(
+        start=datetime.combine(today, time(0, 0), zone),
+        end=datetime.combine(today + timedelta(days=14), time(0, 0), zone),
+    )
+
+
+def _merge_schedule_items(
+    single_items: list[ScheduleItemResponse],
+    recurring_items: list[ScheduleItemResponse],
+) -> list[ScheduleItemResponse]:
+    merged = [*single_items, *recurring_items]
+    merged.sort(key=lambda i: (i.start.timestamp(), i.end.timestamp(), i.item_id))
+    return merged
+
+
+def _expand_session_rules(
+    store_dep: VezoStore,
+    session_id: str,
+    timezone_name: str,
+    horizon: Interval,
+) -> tuple[list[ScheduleItemResponse], list[ScheduleRuleResponse]]:
+    rules = store_dep.list_schedule_rules(session_id)
+    if not rules:
+        return [], rules
+    exceptions = store_dep.list_rule_exceptions(session_id)
+    expanded = expand_rules_in_horizon(rules, exceptions, horizon, timezone_name)
+    return expanded, rules
+
+
 def _items_to_fixed_slots(items: list[ScheduleItemResponse]) -> list[ScheduleSlot]:
     slots: list[ScheduleSlot] = []
     for item in items:
@@ -325,6 +473,43 @@ class _NoStoreAuthenticatedMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
+def _is_db_on_persistent_mount(db_path: Path) -> bool:
+    """Detecta no Linux se o diretório do SQLite está em um mount dedicado (ex.: Azure Files em /data)."""
+    mounts_file = Path("/proc/mounts")
+    if not mounts_file.is_file():
+        return False
+    try:
+        resolved = str(db_path.resolve().parent)
+        best_mount = ""
+        best_fstype = ""
+        for line in mounts_file.read_text(
+            encoding="utf-8", errors="ignore"
+        ).splitlines():
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            mount_point = parts[1].replace("\\040", " ")
+            fstype = parts[2]
+            if resolved == mount_point or resolved.startswith(
+                mount_point.rstrip("/") + "/"
+            ):
+                if len(mount_point) > len(best_mount):
+                    best_mount = mount_point
+                    best_fstype = fstype
+        return bool(
+            best_mount
+            and best_mount != "/"
+            and best_fstype not in {"overlay", "tmpfs", "ramfs", "rootfs"}
+        )
+    except OSError:
+        return False
+
+
+def _resolved_git_sha() -> str:
+    raw = os.getenv("VEZO_GIT_SHA", "dev").strip()
+    return raw[:7] if raw else "dev"
+
+
 def create_app(
     *,
     db_path: str | Path | None = None,
@@ -365,6 +550,12 @@ def create_app(
     )
     app.state.store = store
     app.state.orchestrator_provider = provider
+    app.state.now_provider = clock
+    rate_limiter = _SlidingWindowRateLimiter(
+        now_fn=(lambda: clock().timestamp())
+        if now_provider is not None
+        else time_mod.monotonic
+    )
 
     origins = cors_origins
     if origins is None:
@@ -379,7 +570,7 @@ def create_app(
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["Content-Disposition"],
+        expose_headers=["Content-Disposition", "Retry-After"],
     )
     app.add_middleware(_NoStoreAuthenticatedMiddleware)
 
@@ -403,7 +594,9 @@ def create_app(
         qdrant_configured, qdrant_ok = _probe_qdrant_health()
         return HealthResponse(
             status="ok",
+            git_sha=_resolved_git_sha(),
             db_ok=store_dep.ping(),
+            db_persistent=_is_db_on_persistent_mount(store_dep.db_path),
             qdrant_configured=qdrant_configured,
             qdrant_ok=qdrant_ok,
             llm_configured=bool(os.getenv("GROQ_API_KEY")),
@@ -427,7 +620,7 @@ def create_app(
                     "O consentimento explícito (LGPD) é obrigatório para iniciar uma sessão."
                 ),
             )
-        session, raw_token = store_dep.create_session(payload)
+        session, raw_token = store_dep.create_session(payload, now=clock())
         _set_session_cookie(response, raw_token)
         return SessionResponse(
             session_id=session.session_id,
@@ -435,6 +628,161 @@ def create_app(
             schedule_version=session.schedule_version,
             preferences=session.preferences,
             created_at=session.created_at,
+        )
+
+    @app.post(
+        "/sessions/pairing-code",
+        response_model=PairingCodeResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["sessions"],
+    )
+    def create_pairing_code(
+        session: SessionDep,
+        store_dep: StoreDep,
+    ) -> PairingCodeResponse:
+        """Gera código curto único (`XXXX-XXXX-XXXX`, 5 min) para conectar outro dispositivo."""
+        allowed, retry_after = rate_limiter.check_many(
+            [
+                (
+                    f"pair_gen:{session.session_id}",
+                    PAIRING_GENERATE_LIMIT,
+                    PAIRING_GENERATE_WINDOW_SECONDS,
+                )
+            ]
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    "Muitos códigos gerados em sequência. "
+                    "Aguarde alguns instantes e tente novamente."
+                ),
+                headers={"Retry-After": str(retry_after)},
+            )
+        code, expires_at = store_dep.create_pairing_code(
+            session.session_id,
+            ttl_seconds=PAIRING_CODE_TTL_SECONDS,
+            now=clock(),
+        )
+        return PairingCodeResponse(
+            code=code,
+            expires_at=expires_at,
+            expires_in_seconds=PAIRING_CODE_TTL_SECONDS,
+            pair_path=f"/conectar#code={code}",
+        )
+
+    @app.post(
+        "/sessions/link",
+        response_model=SessionResponse,
+        tags=["sessions"],
+    )
+    def link_session_device(
+        request: Request,
+        response: Response,
+        payload: SessionLinkRequest,
+        store_dep: StoreDep,
+    ) -> SessionResponse:
+        """Pareia um novo dispositivo usando código curto de uso único e emite cookie HttpOnly."""
+        client_ip = _extract_client_ip(request)
+        allowed, retry_after = rate_limiter.check_many(
+            [
+                (
+                    f"pair_link_ip:{client_ip}",
+                    PAIRING_LINK_IP_LIMIT,
+                    PAIRING_LINK_WINDOW_SECONDS,
+                ),
+                (
+                    "pair_link_global",
+                    PAIRING_LINK_GLOBAL_LIMIT,
+                    PAIRING_LINK_WINDOW_SECONDS,
+                ),
+            ]
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    "Muitas tentativas de conexão. "
+                    "Aguarde alguns instantes e tente novamente."
+                ),
+                headers={"Retry-After": str(retry_after)},
+            )
+        linked = store_dep.redeem_pairing_code(
+            payload.code,
+            device_label=payload.device_label or "Dispositivo conectado",
+            now=clock(),
+        )
+        if linked is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Código inválido ou expirado.",
+            )
+        session, raw_token = linked
+        _set_session_cookie(response, raw_token)
+        return SessionResponse(
+            session_id=session.session_id,
+            session_token=None,
+            schedule_version=session.schedule_version,
+            preferences=session.preferences,
+            created_at=session.created_at,
+        )
+
+    @app.get(
+        "/sessions/devices",
+        response_model=SessionDevicesResponse,
+        tags=["sessions"],
+    )
+    def list_session_devices(
+        session: SessionDep,
+        raw_token: CurrentTokenDep,
+        store_dep: StoreDep,
+    ) -> SessionDevicesResponse:
+        """Lista os dispositivos conectados à sessão atual (sem expor tokens ou hashes completos)."""
+        raw_devices = store_dep.list_session_devices(
+            session.session_id,
+            current_token_hash=hash_session_token(raw_token),
+        )
+        devices = [SessionDeviceInfo(**item) for item in raw_devices]
+        return SessionDevicesResponse(devices=devices, total=len(devices))
+
+    @app.delete(
+        "/sessions/devices/others",
+        response_model=SessionRevokeOthersResponse,
+        tags=["sessions"],
+    )
+    def revoke_other_devices(
+        session: SessionDep,
+        raw_token: CurrentTokenDep,
+        store_dep: StoreDep,
+    ) -> SessionRevokeOthersResponse:
+        """Desconecta todos os outros dispositivos mantendo apenas o aparelho atual."""
+        revoked = store_dep.revoke_other_tokens(session.session_id, raw_token)
+        remaining = len(store_dep.list_session_devices(session.session_id))
+        return SessionRevokeOthersResponse(
+            revoked_count=revoked,
+            remaining_devices=remaining,
+        )
+
+    @app.post(
+        "/sessions/logout",
+        response_model=SessionLogoutResponse,
+        tags=["sessions"],
+    )
+    def logout_current_device(
+        response: Response,
+        session: AuthenticatedSessionDep,
+        raw_token: CurrentTokenDep,
+        store_dep: StoreDep,
+    ) -> SessionLogoutResponse:
+        """Desconecta apenas este dispositivo, preservando a rotina nos demais aparelhos."""
+        store_dep.revoke_single_token(session.session_id, raw_token)
+        _clear_session_cookie(response)
+        return SessionLogoutResponse(
+            status="logged_out",
+            message=(
+                "Dispositivo desconectado. Sua rotina permanece preservada "
+                "nos demais dispositivos conectados."
+            ),
         )
 
     @app.get("/sessions/me", response_model=SessionResponse, tags=["sessions"])
@@ -581,11 +929,11 @@ def create_app(
         horizon_start: Annotated[datetime | None, Query()] = None,
         horizon_end: Annotated[datetime | None, Query()] = None,
     ) -> ScheduleListResponse:
-        items = store_dep.list_schedule_items(session.session_id)
-        fixed_slots = _items_to_fixed_slots(items)
-        conflicts = detect_input_conflicts(fixed_slots)
-
+        single_items = store_dep.list_schedule_items(session.session_id)
+        prefs = session.preferences
         windows: list[Interval] = []
+        rules: list[ScheduleRuleResponse]
+
         if horizon_start is not None or horizon_end is not None:
             if horizon_start is None or horizon_end is None:
                 raise HTTPException(
@@ -594,32 +942,261 @@ def create_app(
                 )
             try:
                 horizon = Interval(start=horizon_start, end=horizon_end)
-                plan_req = PlanningRequest(
-                    timezone=session.preferences.timezone,
-                    horizon=horizon,
-                    schedule_slots=_items_to_all_busy_slots(items),
-                    sleep_start=session.preferences.sleep_start,
-                    sleep_end=session.preferences.sleep_end,
-                    buffer_minutes=session.preferences.buffer_minutes,
-                    max_block_minutes=session.preferences.max_block_minutes,
-                    min_block_minutes=session.preferences.min_block_minutes,
-                )
             except ValidationError as exc:
                 raise HTTPException(
                     status_code=422,
-                    detail=exc.errors(),
+                    detail=_validation_error_detail(exc),
                 ) from exc
-            windows = _trim_past_free_windows(
-                free_windows(plan_req), clock(), session.preferences.timezone
+            horizon_seconds = horizon.end.timestamp() - horizon.start.timestamp()
+            if horizon_seconds > SCHEDULE_MAX_HORIZON_DAYS * 86400:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"Horizonte máximo permitido em GET /schedule: "
+                        f"{SCHEDULE_MAX_HORIZON_DAYS} dias."
+                    ),
+                )
+            filtered_single = filter_items_in_horizon(single_items, horizon)
+            recurring_items, rules = _expand_session_rules(
+                store_dep, session.session_id, prefs.timezone, horizon
             )
+            items = _merge_schedule_items(filtered_single, recurring_items)
+
+            if horizon_seconds <= PLANNING_MAX_HORIZON_DAYS * 86400:
+                try:
+                    plan_req = PlanningRequest(
+                        timezone=prefs.timezone,
+                        horizon=horizon,
+                        schedule_slots=_items_to_all_busy_slots(items),
+                        sleep_start=prefs.sleep_start,
+                        sleep_end=prefs.sleep_end,
+                        buffer_minutes=prefs.buffer_minutes,
+                        max_block_minutes=prefs.max_block_minutes,
+                        min_block_minutes=prefs.min_block_minutes,
+                    )
+                except ValidationError as exc:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=_validation_error_detail(exc),
+                    ) from exc
+                windows = _trim_past_free_windows(
+                    free_windows(plan_req), clock(), prefs.timezone
+                )
+        else:
+            default_horizon = _default_schedule_horizon(clock(), prefs.timezone)
+            recurring_items, rules = _expand_session_rules(
+                store_dep, session.session_id, prefs.timezone, default_horizon
+            )
+            items = _merge_schedule_items(single_items, recurring_items)
+
+        fixed_slots = _items_to_fixed_slots(items)
+        conflicts = detect_input_conflicts(fixed_slots)
 
         return ScheduleListResponse(
             schedule_version=session.schedule_version,
-            preferences=session.preferences,
+            preferences=prefs,
             items=items,
+            rules=rules,
             input_conflicts=conflicts,
             free_windows=windows,
         )
+
+    @app.get(
+        "/schedule/rules",
+        response_model=ScheduleRuleListResponse,
+        tags=["schedule"],
+    )
+    def list_schedule_rules(
+        session: SessionDep,
+        store_dep: StoreDep,
+    ) -> ScheduleRuleListResponse:
+        rules = store_dep.list_schedule_rules(session.session_id)
+        return ScheduleRuleListResponse(
+            rules=rules,
+            schedule_version=session.schedule_version,
+        )
+
+    @app.post(
+        "/schedule/rules",
+        response_model=ScheduleRuleResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["schedule"],
+    )
+    def create_schedule_rule(
+        payload: ScheduleRuleCreate,
+        session: SessionDep,
+        store_dep: StoreDep,
+    ) -> ScheduleRuleResponse:
+        if payload.kind == "sleep":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Períodos de sono protegido não podem ser criados como regras "
+                    "recorrentes; configure em PUT /preferences."
+                ),
+            )
+        prefs = session.preferences
+        effective_start = (
+            payload.start_date
+            if payload.start_date is not None
+            else clock().astimezone(ZoneInfo(prefs.timezone)).date()
+        )
+        if payload.until_date is not None and payload.until_date < effective_start:
+            raise HTTPException(
+                status_code=422,
+                detail="until_date deve ser igual ou posterior a start_date.",
+            )
+        try:
+            validate_rule_against_sleep(
+                payload.day_entries,
+                prefs.sleep_start,
+                prefs.sleep_end,
+                prefs.timezone,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+
+        created = store_dep.create_schedule_rule(
+            session.session_id,
+            payload,
+            effective_start_date=effective_start,
+        )
+        syncer.invalidate(session.session_id)
+        return created
+
+    @app.patch(
+        "/schedule/rules/{rule_id}",
+        response_model=ScheduleRuleResponse,
+        tags=["schedule"],
+    )
+    def update_schedule_rule(
+        rule_id: str,
+        payload: ScheduleRuleUpdate,
+        session: SessionDep,
+        store_dep: StoreDep,
+        force_fixed: Annotated[
+            bool,
+            Query(description="Exige autorização explícita para alterar regras fixas."),
+        ] = False,
+    ) -> ScheduleRuleResponse:
+        existing = store_dep.get_schedule_rule(session.session_id, rule_id)
+        if existing is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Regra recorrente não encontrada nesta sessão.",
+            )
+        if existing.kind == "sleep" or (existing.fixed and not force_fixed):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Regra fixa ou período protegido bloqueado contra edição direta."
+                ),
+            )
+
+        next_until = (
+            None
+            if payload.clear_until_date
+            else (
+                payload.until_date
+                if payload.until_date is not None
+                else existing.until_date
+            )
+        )
+        merged_data = {
+            "label": payload.label if payload.label is not None else existing.label,
+            "kind": payload.kind if payload.kind is not None else existing.kind,
+            "fixed": payload.fixed if payload.fixed is not None else existing.fixed,
+            "allow_overlap": (
+                payload.allow_overlap
+                if payload.allow_overlap is not None
+                else existing.allow_overlap
+            ),
+            "start_date": (
+                payload.start_date
+                if payload.start_date is not None
+                else existing.start_date
+            ),
+            "until_date": next_until,
+            "day_entries": (
+                payload.day_entries
+                if payload.day_entries is not None
+                else existing.day_entries
+            ),
+        }
+        try:
+            validated = ScheduleRuleCreate.model_validate(merged_data)
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail=_validation_error_detail(exc),
+            ) from exc
+
+        if validated.kind == "sleep":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Períodos de sono protegido não podem ser definidos como regras "
+                    "recorrentes; configure em PUT /preferences."
+                ),
+            )
+
+        prefs = session.preferences
+        try:
+            validate_rule_against_sleep(
+                validated.day_entries,
+                prefs.sleep_start,
+                prefs.sleep_end,
+                prefs.timezone,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+
+        updated = store_dep.update_schedule_rule(
+            session.session_id,
+            rule_id,
+            validated,
+            effective_start_date=validated.start_date,
+        )
+        assert updated is not None
+        syncer.invalidate(session.session_id)
+        return updated
+
+    @app.delete(
+        "/schedule/rules/{rule_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["schedule"],
+    )
+    def delete_schedule_rule(
+        rule_id: str,
+        session: SessionDep,
+        store_dep: StoreDep,
+        force_fixed: Annotated[
+            bool,
+            Query(description="Exige autorização explícita para remover regras fixas."),
+        ] = False,
+    ) -> Response:
+        existing = store_dep.get_schedule_rule(session.session_id, rule_id)
+        if existing is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Regra recorrente não encontrada nesta sessão.",
+            )
+        if existing.kind == "sleep" or (existing.fixed and not force_fixed):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Regra fixa ou período protegido bloqueado contra remoção direta."
+                ),
+            )
+        store_dep.delete_schedule_rule(session.session_id, rule_id)
+        syncer.invalidate(session.session_id)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @app.post(
         "/schedule",
@@ -668,7 +1245,274 @@ def create_app(
                 description="Exige autorização explícita para alterar compromissos fixos."
             ),
         ] = False,
+        scope: Annotated[
+            Literal["occurrence", "series"],
+            Query(
+                description=(
+                    "Escopo da alteração para ocorrências recorrentes: apenas esta "
+                    "ocorrência ('occurrence') ou toda a série ('series')."
+                )
+            ),
+        ] = "occurrence",
     ) -> ScheduleItemResponse:
+        parsed_rec = parse_recurring_item_id(item_id)
+        if parsed_rec is not None:
+            rule_id, occ_date, entry_idx = parsed_rec
+            rule = store_dep.get_schedule_rule(session.session_id, rule_id)
+            if rule is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Item da agenda não encontrado nesta sessão.",
+                )
+            prefs = session.preferences
+            exceptions = store_dep.list_rule_exceptions(session.session_id, rule_id)
+            occ_item = resolve_recurring_occurrence(
+                rule, exceptions, occ_date, entry_idx, prefs.timezone
+            )
+            if occ_item is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Ocorrência recorrente não encontrada nesta sessão.",
+                )
+            is_protected_fixed = rule.fixed if scope == "series" else occ_item.fixed
+            if occ_item.kind == "sleep" or (is_protected_fixed and not force_fixed):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        "Compromisso fixo ou período protegido bloqueado contra edição "
+                        "direta."
+                    ),
+                )
+
+            if scope == "series":
+                zone = ZoneInfo(prefs.timezone)
+                next_entries = list(rule.day_entries)
+                cur_entry = next_entries[entry_idx]
+                next_weekday = cur_entry.weekday
+                next_start_time = cur_entry.start_time
+                next_end_time = cur_entry.end_time
+                if payload.start is not None or payload.end is not None:
+                    cand_start = (
+                        payload.start if payload.start is not None else occ_item.start
+                    )
+                    cand_end = payload.end if payload.end is not None else occ_item.end
+                    try:
+                        Interval(start=cand_start, end=cand_end)
+                    except ValidationError as exc:
+                        raise HTTPException(
+                            status_code=422,
+                            detail=_validation_error_detail(exc),
+                        ) from exc
+                    local_start = cand_start.astimezone(zone)
+                    local_end = cand_end.astimezone(zone)
+                    if local_start.date() != local_end.date():
+                        raise HTTPException(
+                            status_code=422,
+                            detail=(
+                                "Ocorrência recorrente deve começar e terminar no "
+                                "mesmo dia local."
+                            ),
+                        )
+                    next_weekday = PY_TO_WEEKDAY_CODE[local_start.weekday()]
+                    next_start_time = local_start.time().replace(tzinfo=None)
+                    next_end_time = local_end.time().replace(tzinfo=None)
+
+                try:
+                    next_entries[entry_idx] = RecurrenceDayEntry(
+                        weekday=next_weekday,
+                        start_time=next_start_time,
+                        end_time=next_end_time,
+                        modality=(
+                            payload.modality
+                            if payload.modality is not None
+                            else cur_entry.modality
+                        ),
+                        buffer_before_minutes=(
+                            payload.buffer_before_minutes
+                            if payload.buffer_before_minutes is not None
+                            else cur_entry.buffer_before_minutes
+                        ),
+                        buffer_after_minutes=(
+                            payload.buffer_after_minutes
+                            if payload.buffer_after_minutes is not None
+                            else cur_entry.buffer_after_minutes
+                        ),
+                    )
+                    validated_rule = ScheduleRuleCreate(
+                        label=(
+                            payload.label if payload.label is not None else rule.label
+                        ),
+                        kind=(payload.kind if payload.kind is not None else rule.kind),
+                        fixed=(
+                            payload.fixed if payload.fixed is not None else rule.fixed
+                        ),
+                        allow_overlap=(
+                            payload.allow_overlap
+                            if payload.allow_overlap is not None
+                            else rule.allow_overlap
+                        ),
+                        start_date=rule.start_date,
+                        until_date=rule.until_date,
+                        day_entries=next_entries,
+                    )
+                except ValidationError as exc:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=_validation_error_detail(exc),
+                    ) from exc
+
+                if validated_rule.kind == "sleep":
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Atualização bloqueada: intervalo invade sono protegido.",
+                    )
+                try:
+                    validate_rule_against_sleep(
+                        validated_rule.day_entries,
+                        prefs.sleep_start,
+                        prefs.sleep_end,
+                        prefs.timezone,
+                    )
+                except ValueError as exc:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=str(exc),
+                    ) from exc
+
+                updated_rule = store_dep.update_schedule_rule(
+                    session.session_id,
+                    rule_id,
+                    validated_rule,
+                    effective_start_date=rule.start_date,
+                )
+                assert updated_rule is not None
+                syncer.invalidate(session.session_id)
+                updated_exceptions = store_dep.list_rule_exceptions(
+                    session.session_id, rule_id
+                )
+                resolved_occ_date = (
+                    payload.start.astimezone(zone).date().isoformat()
+                    if payload.start is not None
+                    else occ_date
+                )
+                resolved = resolve_recurring_occurrence(
+                    updated_rule,
+                    updated_exceptions,
+                    resolved_occ_date,
+                    entry_idx,
+                    prefs.timezone,
+                )
+                if resolved is not None:
+                    return resolved
+                # Fallback seguro se data mudou para fora da janela anterior
+                return ScheduleItemResponse(
+                    item_id=item_id,
+                    start=payload.start or occ_item.start,
+                    end=payload.end or occ_item.end,
+                    label=updated_rule.label,
+                    kind=updated_rule.kind,
+                    fixed=updated_rule.fixed,
+                    modality=updated_rule.day_entries[entry_idx].modality,
+                    allow_overlap=updated_rule.allow_overlap,
+                    goal_id=None,
+                    buffer_before_minutes=updated_rule.day_entries[
+                        entry_idx
+                    ].buffer_before_minutes,
+                    buffer_after_minutes=updated_rule.day_entries[
+                        entry_idx
+                    ].buffer_after_minutes,
+                    created_at=updated_rule.created_at,
+                    updated_at=updated_rule.updated_at,
+                    rule_id=updated_rule.rule_id,
+                    is_recurring=True,
+                    occurrence_date=resolved_occ_date,
+                )
+
+            merged_occ = {
+                "start": payload.start if payload.start is not None else occ_item.start,
+                "end": payload.end if payload.end is not None else occ_item.end,
+                "label": payload.label if payload.label is not None else occ_item.label,
+                "kind": payload.kind if payload.kind is not None else occ_item.kind,
+                "fixed": payload.fixed if payload.fixed is not None else occ_item.fixed,
+                "modality": (
+                    payload.modality
+                    if payload.modality is not None
+                    else occ_item.modality
+                ),
+                "allow_overlap": (
+                    payload.allow_overlap
+                    if payload.allow_overlap is not None
+                    else occ_item.allow_overlap
+                ),
+                "goal_id": (
+                    payload.goal_id if payload.goal_id is not None else occ_item.goal_id
+                ),
+                "buffer_before_minutes": (
+                    payload.buffer_before_minutes
+                    if payload.buffer_before_minutes is not None
+                    else occ_item.buffer_before_minutes
+                ),
+                "buffer_after_minutes": (
+                    payload.buffer_after_minutes
+                    if payload.buffer_after_minutes is not None
+                    else occ_item.buffer_after_minutes
+                ),
+            }
+            try:
+                validated_occ = ScheduleItemCreate.model_validate(merged_occ)
+            except ValidationError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail=_validation_error_detail(exc),
+                ) from exc
+
+            if validated_occ.kind == "sleep" or _overlaps_protected_sleep(
+                validated_occ, prefs
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Atualização bloqueada: intervalo invade sono protegido.",
+                )
+
+            exc_rec = store_dep.upsert_rule_exception(
+                session_id=session.session_id,
+                rule_id=rule_id,
+                occurrence_date=occ_date,
+                entry_index=entry_idx,
+                action="override",
+                override={
+                    "start": validated_occ.start.isoformat(),
+                    "end": validated_occ.end.isoformat(),
+                    "label": validated_occ.label,
+                    "kind": validated_occ.kind,
+                    "fixed": validated_occ.fixed,
+                    "modality": validated_occ.modality,
+                    "allow_overlap": validated_occ.allow_overlap,
+                    "goal_id": validated_occ.goal_id,
+                    "buffer_before_minutes": validated_occ.buffer_before_minutes,
+                    "buffer_after_minutes": validated_occ.buffer_after_minutes,
+                },
+            )
+            syncer.invalidate(session.session_id)
+            return ScheduleItemResponse(
+                item_id=item_id,
+                start=validated_occ.start,
+                end=validated_occ.end,
+                label=validated_occ.label,
+                kind=validated_occ.kind,
+                fixed=validated_occ.fixed,
+                modality=validated_occ.modality,
+                allow_overlap=validated_occ.allow_overlap,
+                goal_id=validated_occ.goal_id,
+                buffer_before_minutes=validated_occ.buffer_before_minutes,
+                buffer_after_minutes=validated_occ.buffer_after_minutes,
+                created_at=rule.created_at,
+                updated_at=exc_rec.created_at,
+                rule_id=rule_id,
+                is_recurring=True,
+                occurrence_date=occ_date,
+            )
+
         existing = store_dep.get_schedule_item(session.session_id, item_id)
         if existing is None:
             raise HTTPException(
@@ -747,7 +1591,57 @@ def create_app(
                 description="Exige autorização explícita para remover compromissos fixos."
             ),
         ] = False,
+        scope: Annotated[
+            Literal["occurrence", "series"],
+            Query(
+                description=(
+                    "Escopo da remoção para ocorrências recorrentes: apenas esta "
+                    "ocorrência ('occurrence') ou toda a série ('series')."
+                )
+            ),
+        ] = "occurrence",
     ) -> Response:
+        parsed_rec = parse_recurring_item_id(item_id)
+        if parsed_rec is not None:
+            rule_id, occ_date, entry_idx = parsed_rec
+            rule = store_dep.get_schedule_rule(session.session_id, rule_id)
+            if rule is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Item da agenda não encontrado nesta sessão.",
+                )
+            exceptions = store_dep.list_rule_exceptions(session.session_id, rule_id)
+            occ_item = resolve_recurring_occurrence(
+                rule, exceptions, occ_date, entry_idx, session.preferences.timezone
+            )
+            if occ_item is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Ocorrência recorrente não encontrada nesta sessão.",
+                )
+            is_protected_fixed = rule.fixed if scope == "series" else occ_item.fixed
+            if occ_item.kind == "sleep" or (is_protected_fixed and not force_fixed):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        "Compromisso fixo ou período protegido bloqueado contra "
+                        "remoção direta."
+                    ),
+                )
+            if scope == "series":
+                store_dep.delete_schedule_rule(session.session_id, rule_id)
+            else:
+                store_dep.upsert_rule_exception(
+                    session_id=session.session_id,
+                    rule_id=rule_id,
+                    occurrence_date=occ_date,
+                    entry_index=entry_idx,
+                    action="skip",
+                    override=None,
+                )
+            syncer.invalidate(session.session_id)
+            return Response(status_code=status.HTTP_204_NO_CONTENT)
+
         existing = store_dep.get_schedule_item(session.session_id, item_id)
         if existing is None:
             raise HTTPException(
@@ -814,9 +1708,16 @@ def create_app(
                 )
 
         prefs = session.preferences
-        items = filter_items_in_horizon(
+        single_items = filter_items_in_horizon(
             store_dep.list_schedule_items(session.session_id), horizon
         )
+        export_horizon = horizon or default_recurring_export_horizon(
+            clock(), prefs.timezone
+        )
+        recurring_items, _rules = _expand_session_rules(
+            store_dep, session.session_id, prefs.timezone, export_horizon
+        )
+        items = _merge_schedule_items(single_items, recurring_items)
 
         sleep_slots: list[Interval] = []
         if include_sleep:
@@ -930,11 +1831,20 @@ def create_app(
         session: SessionDep,
         store_dep: StoreDep,
     ) -> ScheduleProposalResponse:
-        items = store_dep.list_schedule_items(session.session_id)
+        single_items = store_dep.list_schedule_items(session.session_id)
         prefs = session.preferences
         effective_horizon = _clamp_horizon_not_before(
             payload.horizon, clock(), prefs.timezone
         )
+        recurring_items: list[ScheduleItemResponse] = []
+        if (
+            effective_horizon.end.timestamp() - effective_horizon.start.timestamp()
+            <= PLANNING_MAX_HORIZON_DAYS * 86400
+        ):
+            recurring_items, _rules = _expand_session_rules(
+                store_dep, session.session_id, prefs.timezone, effective_horizon
+            )
+        items = _merge_schedule_items(single_items, recurring_items)
         zone = ZoneInfo(prefs.timezone)
         excluded_slots = [
             ScheduleSlot(
@@ -1019,13 +1929,22 @@ def create_app(
         session: SessionDep,
         store_dep: StoreDep,
     ) -> ScheduleProposalResponse:
-        items = store_dep.list_schedule_items(session.session_id)
+        single_items = store_dep.list_schedule_items(session.session_id)
         prefs = session.preferences
         effective_horizon = _clamp_horizon_not_before(
             payload.horizon, clock(), prefs.timezone
         )
-        fixed_slots = _items_to_fixed_slots(items)
-        existing_blocks = _items_to_flexible_blocks(items, effective_horizon)
+        recurring_items: list[ScheduleItemResponse] = []
+        if (
+            effective_horizon.end.timestamp() - effective_horizon.start.timestamp()
+            <= PLANNING_MAX_HORIZON_DAYS * 86400
+        ):
+            recurring_items, _rules = _expand_session_rules(
+                store_dep, session.session_id, prefs.timezone, effective_horizon
+            )
+        all_items = _merge_schedule_items(single_items, recurring_items)
+        fixed_slots = _items_to_fixed_slots(all_items)
+        existing_blocks = _items_to_flexible_blocks(single_items, effective_horizon)
         effective_goals = (
             payload.study_goals
             if payload.study_goals
@@ -1870,12 +2789,25 @@ def create_app(
         session: SessionDep,
         store_dep: StoreDep,
     ) -> ChatQueryResponse:
-        items = (
-            store_dep.list_schedule_items(session.session_id)
-            if payload.include_session_schedule
-            else []
-        )
         prefs = session.preferences
+        single_items: list[ScheduleItemResponse] = []
+        rules: list[ScheduleRuleResponse] = []
+        recurring_items: list[ScheduleItemResponse] = []
+        if payload.include_session_schedule:
+            single_items = store_dep.list_schedule_items(session.session_id)
+            chat_horizon = payload.horizon or _default_chat_horizon(
+                clock(), prefs.timezone
+            )
+            if (
+                chat_horizon.end.timestamp() - chat_horizon.start.timestamp()
+                <= PLANNING_MAX_HORIZON_DAYS * 86400
+            ):
+                recurring_items, rules = _expand_session_rules(
+                    store_dep, session.session_id, prefs.timezone, chat_horizon
+                )
+            else:
+                rules = store_dep.list_schedule_rules(session.session_id)
+        items = _merge_schedule_items(single_items, recurring_items)
         busy_slots = _items_to_all_busy_slots(items)
         fixed_conflicts = detect_input_conflicts(_items_to_fixed_slots(items))
 
@@ -1911,10 +2843,11 @@ def create_app(
                 await run_in_threadpool(
                     syncer.sync,
                     session_id=session.session_id,
-                    items=items,
+                    items=single_items,
                     goals=list(goals_by_id.values()),
                     preferences=prefs,
                     now=clock(),
+                    rules=rules,
                 )
             except Exception as exc:
                 raise HTTPException(

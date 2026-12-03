@@ -15,6 +15,8 @@
  */
 
 :root {
+  color-scheme: light;
+
   /* =========================================================================
    * 1. PRIMITIVOS OFICIAIS DA MARCA VEZO (Paleta 60-30-10 Votada pela Equipe)
    *    (Uso interno: não referenciar diretamente em componentes; usar tokens semânticos abaixo.)
@@ -178,6 +180,8 @@
  * 5. MODO ESCURO (.dark — SUPERFÍCIES AMEIXA PROFUNDO + LIMÃO SICILIANO)
  * =========================================================================== */
 .dark {
+  color-scheme: dark;
+
   --background: #160D17;
   --foreground: #F4F5F6;              /* Contraste 17.43:1 (AAA) */
 

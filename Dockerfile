@@ -3,12 +3,15 @@
 
 FROM python:3.11-slim
 
+ARG GIT_SHA=dev
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     HF_HOME=/app/.cache/huggingface \
     XDG_CACHE_HOME=/app/.cache \
     VEZO_DB_PATH=/data/vezo.db \
+    VEZO_GIT_SHA=${GIT_SHA} \
     PORT=8000
 
 WORKDIR /app

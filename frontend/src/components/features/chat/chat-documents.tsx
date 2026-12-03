@@ -8,12 +8,18 @@ import {
   Loader2,
   Mic,
   Paperclip,
-  RefreshCw,
   Square,
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ChangeEvent,
+} from "react";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -26,6 +32,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { api, isApiError } from "@/lib/api";
+import {
+  ACCEPTED_EXTENSIONS,
+  MAX_PRIVATE_DOCUMENTS,
+  isAudioFile,
+  isImageFile,
+  validateUploadFile,
+} from "@/lib/file-validation";
 import { cn } from "@/lib/utils";
 import type {
   ChatScope,
@@ -36,24 +49,6 @@ import type {
 
 import { ChatImportProposal } from "./chat-import-proposal";
 
-const ACCEPTED_EXTENSIONS =
-  ".pdf,.txt,.docx,.png,.jpg,.jpeg,.ogg,.mp3,.wav,.webm,.m4a";
-
-const MAX_BYTES_BY_EXT: Record<string, number> = {
-  ".txt": 1 * 1024 * 1024,
-  ".docx": 3 * 1024 * 1024,
-  ".pdf": 4 * 1024 * 1024,
-  ".png": 4 * 1024 * 1024,
-  ".jpg": 4 * 1024 * 1024,
-  ".jpeg": 4 * 1024 * 1024,
-  ".ogg": 4 * 1024 * 1024,
-  ".mp3": 4 * 1024 * 1024,
-  ".wav": 4 * 1024 * 1024,
-  ".webm": 4 * 1024 * 1024,
-  ".m4a": 4 * 1024 * 1024,
-};
-
-const MAX_PRIVATE_DOCUMENTS = 10;
 const MIN_RECORDING_SECONDS = 1;
 const MAX_RECORDING_SECONDS = 120;
 
@@ -91,41 +86,56 @@ function buildVoiceFilename(ext: string): string {
 }
 
 function docIcon(filename: string) {
-  const lower = filename.toLowerCase();
-  if (/\.(png|jpe?g)$/.test(lower)) return ImageIcon;
-  if (/\.(ogg|mp3|wav|webm|m4a)$/.test(lower)) return Mic;
+  if (isImageFile(filename)) return ImageIcon;
+  if (isAudioFile(filename)) return Mic;
   return FileText;
 }
 
-function getFileExtension(filename: string): string {
-  const dot = filename.lastIndexOf(".");
-  return dot >= 0 ? filename.slice(dot).toLowerCase() : "";
+export interface DocumentNotice {
+  variant: "success" | "warning" | "destructive";
+  text: string;
 }
 
-function formatLimitMB(bytes: number): string {
-  const mb = bytes / (1024 * 1024);
-  return Number.isInteger(mb) ? `${mb} MB` : `${mb.toFixed(1)} MB`;
-}
-
-interface ChatDocumentsProps {
-  scope: ChatScope;
+export interface UseChatDocumentsOptions {
   onScopeChange: (scope: ChatScope) => void;
   documents: DocumentItem[];
   onUploaded: (result?: DocumentUploadResponse) => void;
   onSessionExpired: () => void;
-  timeZone?: string;
   disabled?: boolean;
 }
 
-export function ChatDocuments({
-  scope,
+export interface ChatDocumentsController {
+  fileInputId: string;
+  uploading: boolean;
+  uploadLabel: string;
+  extractingFile: string | null;
+  removingFile: string | null;
+  filesSheetOpen: boolean;
+  setFilesSheetOpen: (open: boolean) => void;
+  importProposal: ScheduleImportProposalResponse | null;
+  setImportProposal: (proposal: ScheduleImportProposalResponse | null) => void;
+  recording: boolean;
+  recordSeconds: number;
+  notice: DocumentNotice | null;
+  busy: boolean;
+  openFilePicker: () => void;
+  handleFileChange: (event: ChangeEvent<HTMLInputElement>) => void;
+  startRecording: () => Promise<void>;
+  stopAndSaveRecording: () => void;
+  cancelRecording: () => void;
+  extractSchedule: (filename: string) => Promise<boolean>;
+  removeDocument: (filename: string) => Promise<void>;
+  openManager: () => void;
+  dismissNotice: () => void;
+}
+
+export function useChatDocuments({
   onScopeChange,
   documents,
   onUploaded,
   onSessionExpired,
-  timeZone = "America/Sao_Paulo",
   disabled = false,
-}: ChatDocumentsProps) {
+}: UseChatDocumentsOptions): ChatDocumentsController {
   const [uploading, setUploading] = useState(false);
   const [uploadLabel, setUploadLabel] = useState("Processando arquivo…");
   const [extractingFile, setExtractingFile] = useState<string | null>(null);
@@ -135,12 +145,9 @@ export function ChatDocuments({
     useState<ScheduleImportProposalResponse | null>(null);
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
-  const [notice, setNotice] = useState<{
-    variant: "success" | "warning" | "destructive";
-    text: string;
-  } | null>(null);
+  const [notice, setNotice] = useState<DocumentNotice | null>(null);
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const fileInputId = useId();
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -150,6 +157,13 @@ export function ChatDocuments({
   const recordStartedAtRef = useRef(0);
   const audioChunksRef = useRef<Blob[]>([]);
   const cancelledRef = useRef(false);
+
+  const busy =
+    uploading ||
+    recording ||
+    extractingFile !== null ||
+    removingFile !== null ||
+    disabled;
 
   const stopAudioMonitor = useCallback(() => {
     if (monitorIntervalRef.current !== null) {
@@ -200,86 +214,76 @@ export function ChatDocuments({
     return () => window.clearInterval(interval);
   }, [recording]);
 
-  async function uploadFile(file: File, label: string) {
-    const ext = getFileExtension(file.name);
-    const maxBytes = MAX_BYTES_BY_EXT[ext];
-    if (!maxBytes) {
-      setNotice({
-        variant: "warning",
-        text: "Formato não suportado. Envie PDF, DOCX, TXT, imagem (PNG/JPG) ou áudio (MP3/OGG/WAV/M4A/WEBM).",
+  const uploadFile = useCallback(
+    async (file: File, label: string) => {
+      const validation = validateUploadFile(file, {
+        existingFilenames: documents.map((doc) => doc.filename),
+        maxFiles: MAX_PRIVATE_DOCUMENTS,
       });
-      return;
-    }
-    if (file.size === 0) {
-      setNotice({ variant: "warning", text: "O arquivo selecionado está vazio." });
-      return;
-    }
-    if (file.size > maxBytes) {
-      setNotice({
-        variant: "warning",
-        text: `Este arquivo ultrapassa o limite de ${formatLimitMB(maxBytes)} para ${ext.toUpperCase()}. Envie uma versão menor ou apenas as páginas necessárias.`,
-      });
-      return;
-    }
-    const alreadyExists = documents.some((doc) => doc.filename === file.name);
-    if (!alreadyExists && documents.length >= MAX_PRIVATE_DOCUMENTS) {
-      setNotice({
-        variant: "warning",
-        text: `Limite de ${MAX_PRIVATE_DOCUMENTS} arquivos na sessão atingido. Remova um arquivo antigo em Meus Arquivos para enviar outro.`,
-      });
-      return;
-    }
-
-    setUploading(true);
-    setUploadLabel(label);
-    setNotice(null);
-    try {
-      const result = await api.documents.upload(file);
-      onScopeChange("private");
-      onUploaded(result);
-      setNotice({
-        variant: "success",
-        text: result.unchanged
-          ? `"${result.filename}" já estava salvo em Meus Arquivos.`
-          : `"${result.filename}" processado e salvo em Meus Arquivos (${result.chunks} ${result.chunks === 1 ? "trecho" : "trechos"}).`,
-      });
-    } catch (error: unknown) {
-      if (isApiError(error) && (error.kind === "unauthorized" || error.kind === "forbidden")) {
-        onSessionExpired();
+      if (!validation.ok) {
+        setNotice({ variant: "warning", text: validation.message });
         return;
       }
-      setNotice({
-        variant: isApiError(error) && error.kind === "validation" ? "warning" : "destructive",
-        text: isApiError(error)
-          ? error.message
-          : "Não foi possível processar o arquivo. Tente novamente.",
-      });
-    } finally {
-      setUploading(false);
-    }
-  }
 
-  function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    const isAudio = /\.(ogg|mp3|wav|webm|m4a)$/i.test(file.name);
-    const isImage = /\.(png|jpe?g)$/i.test(file.name);
-    const label = isAudio
-      ? "Transcrevendo áudio…"
-      : isImage
-        ? "Verificando e extraindo texto da imagem…"
-        : "Processando documento…";
-    void uploadFile(file, label);
-  }
+      setUploading(true);
+      setUploadLabel(label);
+      setNotice(null);
+      try {
+        const result = await api.documents.upload(file);
+        onScopeChange("private");
+        onUploaded(result);
+        setNotice({
+          variant: "success",
+          text: result.unchanged
+            ? `“${result.filename}” já estava salvo em Meus Arquivos.`
+            : `“${result.filename}” salvo em Meus Arquivos (${result.chunks} ${result.chunks === 1 ? "trecho" : "trechos"}).`,
+        });
+      } catch (error: unknown) {
+        if (
+          isApiError(error) &&
+          (error.kind === "unauthorized" || error.kind === "forbidden")
+        ) {
+          onSessionExpired();
+          return;
+        }
+        setNotice({
+          variant:
+            isApiError(error) && error.kind === "validation"
+              ? "warning"
+              : "destructive",
+          text: isApiError(error)
+            ? error.message
+            : "Não foi possível processar o arquivo. Tente novamente.",
+        });
+      } finally {
+        setUploading(false);
+      }
+    },
+    [documents, onScopeChange, onSessionExpired, onUploaded],
+  );
 
-  async function startRecording() {
+  const handleFileChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0];
+      event.target.value = "";
+      if (!file) return;
+      const label = isAudioFile(file.name)
+        ? "Transcrevendo áudio…"
+        : isImageFile(file.name)
+          ? "Verificando e extraindo texto da imagem…"
+          : "Processando documento…";
+      void uploadFile(file, label);
+    },
+    [uploadFile],
+  );
+
+  const startRecording = useCallback(async () => {
     if (recording || uploading || disabled) return;
     setNotice(null);
     if (documents.length >= MAX_PRIVATE_DOCUMENTS) {
       setNotice({
         variant: "warning",
-        text: `Limite de ${MAX_PRIVATE_DOCUMENTS} arquivos na sessão atingido. Remova um arquivo antigo em Meus Arquivos antes de gravar.`,
+        text: `Limite de ${MAX_PRIVATE_DOCUMENTS} arquivos na sessão atingido. Remova um arquivo antigo em Gerenciar antes de gravar.`,
       });
       return;
     }
@@ -290,7 +294,7 @@ export function ChatDocuments({
     ) {
       setNotice({
         variant: "warning",
-        text: "A gravação direta requer conexão segura (HTTPS). Você ainda pode usar “Enviar” para mandar um áudio, PDF ou imagem.",
+        text: "A gravação direta requer conexão segura (HTTPS). Você ainda pode anexar um áudio, PDF ou imagem pelo ícone de clipe.",
       });
       return;
     }
@@ -314,7 +318,8 @@ export function ChatDocuments({
       try {
         const AudioCtx =
           window.AudioContext ||
-          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          (window as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext;
         if (AudioCtx) {
           const ctx = new AudioCtx();
           const source = ctx.createMediaStreamSource(stream);
@@ -398,12 +403,12 @@ export function ChatDocuments({
       stopTracks();
       setNotice({
         variant: "warning",
-        text: "Permissão de microfone negada ou indisponível. Libere o microfone no navegador ou use “Enviar”.",
+        text: "Permissão de microfone negada ou indisponível. Libere o microfone no navegador ou anexe um arquivo de áudio.",
       });
     }
-  }
+  }, [disabled, documents.length, recording, stopTracks, uploadFile, uploading]);
 
-  function stopAndSaveRecording() {
+  const stopAndSaveRecording = useCallback(() => {
     cancelledRef.current = false;
     if (
       mediaRecorderRef.current &&
@@ -411,9 +416,9 @@ export function ChatDocuments({
     ) {
       mediaRecorderRef.current.stop();
     }
-  }
+  }, []);
 
-  function cancelRecording() {
+  const cancelRecording = useCallback(() => {
     cancelledRef.current = true;
     if (
       mediaRecorderRef.current &&
@@ -424,85 +429,162 @@ export function ChatDocuments({
       stopTracks();
       setRecording(false);
     }
-  }
+  }, [stopTracks]);
 
-  async function handleExtractSchedule(filename: string) {
-    if (busy || extractingFile) return;
-    setExtractingFile(filename);
-    setNotice(null);
-    setImportProposal(null);
-    try {
-      const proposal = await api.documents.extractSchedule(filename);
-      setFilesSheetOpen(false);
-      setImportProposal(proposal);
-    } catch (error: unknown) {
-      if (isApiError(error) && (error.kind === "unauthorized" || error.kind === "forbidden")) {
-        onSessionExpired();
-        return;
+  const extractSchedule = useCallback(
+    async (filename: string): Promise<boolean> => {
+      if (busy || extractingFile) return false;
+      setExtractingFile(filename);
+      setNotice(null);
+      setImportProposal(null);
+      try {
+        const proposal = await api.documents.extractSchedule(filename);
+        setFilesSheetOpen(false);
+        setImportProposal(proposal);
+        return true;
+      } catch (error: unknown) {
+        if (
+          isApiError(error) &&
+          (error.kind === "unauthorized" || error.kind === "forbidden")
+        ) {
+          onSessionExpired();
+          return false;
+        }
+        setNotice({
+          variant: "destructive",
+          text: isApiError(error)
+            ? error.message
+            : "Não foi possível extrair horários deste documento. Tente novamente.",
+        });
+        return false;
+      } finally {
+        setExtractingFile(null);
       }
-      setNotice({
-        variant: "destructive",
-        text: isApiError(error)
-          ? error.message
-          : "Não foi possível extrair horários deste documento. Tente novamente.",
-      });
-    } finally {
-      setExtractingFile(null);
+    },
+    [busy, extractingFile, onSessionExpired],
+  );
+
+  const removeDocument = useCallback(
+    async (filename: string) => {
+      if (busy || removingFile) return;
+      setRemovingFile(filename);
+      setNotice(null);
+      try {
+        const res = await api.documents.remove(filename);
+        setImportProposal((current) =>
+          current?.filename === filename ? null : current,
+        );
+        onUploaded();
+        setNotice({
+          variant: "success",
+          text: res.message,
+        });
+      } catch (error: unknown) {
+        if (
+          isApiError(error) &&
+          (error.kind === "unauthorized" || error.kind === "forbidden")
+        ) {
+          onSessionExpired();
+          return;
+        }
+        setNotice({
+          variant: "destructive",
+          text: isApiError(error)
+            ? error.message
+            : "Não foi possível remover o arquivo agora. Tente novamente.",
+        });
+      } finally {
+        setRemovingFile(null);
+      }
+    },
+    [busy, onSessionExpired, onUploaded, removingFile],
+  );
+
+  const openFilePicker = useCallback(() => {
+    const input = document.getElementById(fileInputId);
+    if (input instanceof HTMLInputElement) {
+      input.click();
     }
-  }
+  }, [fileInputId]);
 
-  async function handleRemoveDocument(filename: string) {
-    if (busy || removingFile) return;
-    setRemovingFile(filename);
+  const openManager = useCallback(() => {
+    setFilesSheetOpen(true);
+  }, []);
+
+  const dismissNotice = useCallback(() => {
     setNotice(null);
-    try {
-      const res = await api.documents.remove(filename);
-      if (importProposal?.filename === filename) {
-        setImportProposal(null);
-      }
-      onUploaded();
-      setNotice({
-        variant: "success",
-        text: res.message,
-      });
-    } catch (error: unknown) {
-      if (isApiError(error) && (error.kind === "unauthorized" || error.kind === "forbidden")) {
-        onSessionExpired();
-        return;
-      }
-      setNotice({
-        variant: "destructive",
-        text: isApiError(error)
-          ? error.message
-          : "Não foi possível remover o arquivo agora. Tente novamente.",
-      });
-    } finally {
-      setRemovingFile(null);
-    }
-  }
+  }, []);
 
-  const busy =
-    uploading ||
-    recording ||
-    extractingFile !== null ||
-    removingFile !== null ||
-    disabled;
+  return {
+    fileInputId,
+    uploading,
+    uploadLabel,
+    extractingFile,
+    removingFile,
+    filesSheetOpen,
+    setFilesSheetOpen,
+    importProposal,
+    setImportProposal,
+    recording,
+    recordSeconds,
+    notice,
+    busy,
+    openFilePicker,
+    handleFileChange,
+    startRecording,
+    stopAndSaveRecording,
+    cancelRecording,
+    extractSchedule,
+    removeDocument,
+    openManager,
+    dismissNotice,
+  };
+}
 
+interface ChatDocumentsProps {
+  scope: ChatScope;
+  onScopeChange: (scope: ChatScope) => void;
+  documents: DocumentItem[];
+  controller: ChatDocumentsController;
+  onSessionExpired: () => void;
+  timeZone?: string;
+}
+
+/**
+ * Barra superior compacta do chat em 1 única linha (`Acervo Demo | Meus Arquivos (N)` + `Gerenciar`)
+ * e modais de gerenciamento e revisão de extração de agenda.
+ */
+export function ChatDocuments({
+  scope,
+  onScopeChange,
+  documents,
+  controller,
+  onSessionExpired,
+  timeZone = "America/Sao_Paulo",
+}: ChatDocumentsProps) {
   return (
-    <div className="shrink-0 space-y-2">
-      {/* Barra compacta superior: não cresce com o número de arquivos (zero corte no mobile). */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="shrink-0">
+      <input
+        id={controller.fileInputId}
+        type="file"
+        accept={ACCEPTED_EXTENSIONS}
+        onChange={controller.handleFileChange}
+        className="sr-only"
+        aria-label="Enviar PDF, imagem, texto ou áudio"
+      />
+
+      <div className="flex items-center justify-between gap-2">
         <div
           role="group"
           aria-label="Base documental consultada no chat"
-          className="inline-flex rounded-lg border bg-secondary p-0.5"
+          className="inline-flex min-w-0 rounded-lg border bg-secondary p-0.5"
         >
           <button
             type="button"
             onClick={() => onScopeChange("demo")}
             aria-pressed={scope === "demo"}
             className={cn(
-              "min-h-11 rounded-md px-3 text-xs font-medium transition-colors",
+              "min-h-11 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors sm:px-3",
               scope === "demo"
                 ? "bg-card text-foreground shadow-xs"
                 : "text-muted-foreground hover:text-foreground",
@@ -515,162 +597,54 @@ export function ChatDocuments({
             onClick={() => onScopeChange("private")}
             aria-pressed={scope === "private"}
             className={cn(
-              "min-h-11 rounded-md px-3 text-xs font-medium transition-colors",
+              "min-h-11 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors sm:px-3",
               scope === "private"
                 ? "bg-card text-foreground shadow-xs"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
-            Meus Arquivos ({documents.length})
+            Meus Arquivos (<span className="tabular-nums">{documents.length}</span>)
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept={ACCEPTED_EXTENSIONS}
-            onChange={handleFileChange}
-            className="sr-only"
-            aria-label="Enviar PDF, imagem, texto ou áudio"
-          />
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            className="min-h-11 px-3"
-            onClick={() => fileInputRef.current?.click()}
-            title="Enviar PDF, print de grade, DOCX, TXT ou áudio (até 4 MB)"
-          >
-            <Paperclip aria-hidden className="size-4" />
-            <span className="hidden sm:inline">Enviar arquivo</span>
-            <span className="sm:hidden">Enviar</span>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            className="min-h-11 px-3"
-            onClick={() => void startRecording()}
-            title="Gravar nota de voz diretamente pelo microfone (até 2 min)"
-          >
-            <Mic aria-hidden className="size-4" />
-            <span className="hidden sm:inline">Gravar áudio</span>
-            <span className="sm:hidden">Áudio</span>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant={documents.length > 0 ? "secondary" : "ghost"}
-            disabled={recording}
-            className="min-h-11 px-3"
-            onClick={() => setFilesSheetOpen(true)}
-            aria-label={`Gerenciar Meus Arquivos (${documents.length} de ${MAX_PRIVATE_DOCUMENTS})`}
-          >
-            <FolderOpen aria-hidden className="size-4" />
-            <span>
-              Arquivos ({documents.length}/{MAX_PRIVATE_DOCUMENTS})
-            </span>
-          </Button>
-        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant={documents.length > 0 ? "secondary" : "ghost"}
+          disabled={controller.recording}
+          className="min-h-11 shrink-0 px-2.5 text-xs sm:px-3"
+          onClick={controller.openManager}
+          aria-label={`Gerenciar Meus Arquivos (${documents.length} de ${MAX_PRIVATE_DOCUMENTS})`}
+        >
+          <FolderOpen aria-hidden className="size-4" />
+          <span>Gerenciar</span>
+        </Button>
       </div>
 
-      {recording && (
-        <div
-          role="status"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive bg-destructive-subtle px-3 py-2 text-xs text-destructive-subtle-foreground"
-        >
-          <div className="flex items-center gap-2 font-medium">
-            <span className="size-2.5 animate-pulse rounded-full bg-destructive" />
-            <span>Gravando nota de voz (máx. 2 min)…</span>
-            <time className="font-mono">{formatTimer(recordSeconds)}</time>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              size="sm"
-              variant="destructive"
-              className="min-h-11"
-              onClick={stopAndSaveRecording}
-            >
-              <Square aria-hidden className="size-3.5" />
-              Parar e salvar
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="min-h-11"
-              onClick={cancelRecording}
-              aria-label="Cancelar gravação"
-            >
-              <X aria-hidden className="size-4" />
-              Cancelar
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {uploading && (
-        <div
-          role="status"
-          className="flex items-center gap-2 rounded-lg border bg-muted/50 px-3 py-2 text-xs text-muted-foreground"
-        >
-          <Loader2 aria-hidden className="size-3.5 animate-spin text-primary" />
-          <span>{uploadLabel}</span>
-        </div>
-      )}
-
-      {notice && (
-        <Alert variant={notice.variant}>
-          <AlertDescription className="flex items-start justify-between gap-2 text-xs">
-            <span>{notice.text}</span>
-            <button
-              type="button"
-              onClick={() => setNotice(null)}
-              aria-label="Fechar aviso"
-              className="shrink-0 rounded p-1 hover:bg-muted"
-            >
-              <X aria-hidden className="size-3.5" />
-            </button>
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {scope === "private" && (
-        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <RefreshCw aria-hidden className="size-3 shrink-0 text-primary" />
-          <span>
-            {documents.length > 0
-              ? `Agenda sincronizada + ${documents.length} ${documents.length === 1 ? "arquivo pronto" : "arquivos prontos"} para consulta e extração.`
-              : "Agenda sincronizada. Envie um PDF, print de grade ou nota de voz em Enviar/Áudio (até 4 MB)."}
-          </span>
-        </p>
-      )}
-
       {/* Modal dedicado para gerenciar Meus Arquivos (Extrair / Remover) sem bloquear o chat */}
-      <Dialog open={filesSheetOpen} onOpenChange={setFilesSheetOpen}>
-        <DialogContent className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-xl">
+      <Dialog
+        open={controller.filesSheetOpen}
+        onOpenChange={controller.setFilesSheetOpen}
+      >
+        <DialogContent className="flex max-h-[85dvh] flex-col overflow-hidden overscroll-contain sm:max-w-xl">
           <DialogHeader className="shrink-0 border-b pb-3">
-            <DialogTitle>
+            <DialogTitle className="tabular-nums">
               Meus Arquivos ({documents.length} de {MAX_PRIVATE_DOCUMENTS})
             </DialogTitle>
             <DialogDescription>
-              PDF, DOCX, TXT, imagem com texto legível ou áudio falado · até 4 MB (TXT 1 MB, DOCX
-              3 MB) · PDF máx. 25 páginas · áudio máx. 2 min.
+              PDF, DOCX, TXT, imagem com texto legível ou áudio falado · até 4&nbsp;MB (TXT
+              1&nbsp;MB, DOCX 3&nbsp;MB) · PDF máx. 25 páginas · áudio máx. 2&nbsp;min.
             </DialogDescription>
           </DialogHeader>
 
-          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pt-1 pr-1">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pt-1 pr-1">
             <div className="flex flex-wrap gap-2">
               <Button
                 type="button"
                 variant="outline"
                 className="min-h-11 flex-1"
-                disabled={busy}
-                onClick={() => fileInputRef.current?.click()}
+                disabled={controller.busy}
+                onClick={controller.openFilePicker}
               >
                 <Paperclip aria-hidden className="size-4" />
                 Enviar arquivo
@@ -679,16 +653,45 @@ export function ChatDocuments({
                 type="button"
                 variant="outline"
                 className="min-h-11 flex-1"
-                disabled={busy}
+                disabled={controller.busy}
                 onClick={() => {
-                  setFilesSheetOpen(false);
-                  void startRecording();
+                  controller.setFilesSheetOpen(false);
+                  void controller.startRecording();
                 }}
               >
                 <Mic aria-hidden className="size-4" />
                 Gravar áudio
               </Button>
             </div>
+
+            {controller.uploading && (
+              <div
+                role="status"
+                className="flex items-center gap-2 rounded-lg border bg-muted/50 px-3 py-2 text-xs text-muted-foreground"
+              >
+                <Loader2
+                  aria-hidden
+                  className="size-3.5 animate-spin text-primary motion-reduce:animate-none"
+                />
+                <span>{controller.uploadLabel}</span>
+              </div>
+            )}
+
+            {controller.notice && (
+              <Alert variant={controller.notice.variant}>
+                <AlertDescription className="flex items-start justify-between gap-2 text-xs">
+                  <span>{controller.notice.text}</span>
+                  <button
+                    type="button"
+                    onClick={controller.dismissNotice}
+                    aria-label="Fechar aviso"
+                    className="inline-flex size-8 shrink-0 items-center justify-center rounded hover:bg-muted pointer-coarse:size-11"
+                  >
+                    <X aria-hidden className="size-3.5" />
+                  </button>
+                </AlertDescription>
+              </Alert>
+            )}
 
             {documents.length === 0 ? (
               <div className="rounded-lg border border-dashed p-5 text-center text-sm text-muted-foreground">
@@ -699,8 +702,8 @@ export function ChatDocuments({
               <ul className="space-y-2" aria-label="Lista de arquivos enviados">
                 {documents.map((doc) => {
                   const Icon = docIcon(doc.filename);
-                  const isExtracting = extractingFile === doc.filename;
-                  const isRemoving = removingFile === doc.filename;
+                  const isExtracting = controller.extractingFile === doc.filename;
+                  const isRemoving = controller.removingFile === doc.filename;
                   return (
                     <li
                       key={doc.filename}
@@ -709,7 +712,9 @@ export function ChatDocuments({
                       <div className="flex min-w-0 items-center gap-2">
                         <Badge variant="secondary" className="max-w-full gap-1.5 truncate py-1">
                           <Icon aria-hidden className="size-3.5 shrink-0" />
-                          <span className="truncate">{doc.filename}</span>
+                          <span title={doc.filename} className="truncate">
+                            {doc.filename}
+                          </span>
                         </Badge>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
@@ -717,12 +722,15 @@ export function ChatDocuments({
                           type="button"
                           size="sm"
                           variant="outline"
-                          disabled={busy}
-                          onClick={() => void handleExtractSchedule(doc.filename)}
+                          disabled={controller.busy}
+                          onClick={() => void controller.extractSchedule(doc.filename)}
                           className="min-h-11 flex-1 gap-1.5 sm:flex-none"
                         >
                           {isExtracting ? (
-                            <Loader2 aria-hidden className="size-4 animate-spin" />
+                            <Loader2
+                              aria-hidden
+                              className="size-4 animate-spin motion-reduce:animate-none"
+                            />
                           ) : (
                             <CalendarPlus aria-hidden className="size-4" />
                           )}
@@ -732,13 +740,16 @@ export function ChatDocuments({
                           type="button"
                           size="sm"
                           variant="ghost"
-                          disabled={busy}
-                          onClick={() => void handleRemoveDocument(doc.filename)}
+                          disabled={controller.busy}
+                          onClick={() => void controller.removeDocument(doc.filename)}
                           aria-label={`Remover ${doc.filename}`}
                           className="min-h-11 text-destructive-subtle-foreground hover:bg-destructive-subtle"
                         >
                           {isRemoving ? (
-                            <Loader2 aria-hidden className="size-4 animate-spin" />
+                            <Loader2
+                              aria-hidden
+                              className="size-4 animate-spin motion-reduce:animate-none"
+                            />
                           ) : (
                             <Trash2 aria-hidden className="size-4" />
                           )}
@@ -756,31 +767,179 @@ export function ChatDocuments({
 
       {/* Modal rolável para revisão de proposta extraída de arquivo (nunca corta no mobile) */}
       <Dialog
-        open={importProposal !== null}
+        open={controller.importProposal !== null}
         onOpenChange={(open) => {
-          if (!open) setImportProposal(null);
+          if (!open) controller.setImportProposal(null);
         }}
       >
-        <DialogContent className="flex max-h-[90dvh] flex-col overflow-hidden sm:max-w-xl">
+        <DialogContent className="flex max-h-[90dvh] flex-col overflow-hidden overscroll-contain sm:max-w-xl">
           <DialogHeader className="shrink-0">
             <DialogTitle>Revisar sugestão para sua agenda</DialogTitle>
+            <DialogDescription className="sr-only">
+              Revise os compromissos detectados antes de confirmar a inclusão na sua agenda.
+            </DialogDescription>
           </DialogHeader>
-          <div className="min-h-0 flex-1 overflow-y-auto pr-1">
-            {importProposal ? (
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1">
+            {controller.importProposal ? (
               <ChatImportProposal
                 key={
-                  importProposal.proposal_id ??
-                  `${importProposal.filename}-${importProposal.status}`
+                  controller.importProposal.proposal_id ??
+                  `${controller.importProposal.filename}-${controller.importProposal.status}`
                 }
-                proposal={importProposal}
+                proposal={controller.importProposal}
                 timeZone={timeZone}
                 onSessionExpired={onSessionExpired}
-                onDismiss={() => setImportProposal(null)}
+                onDismiss={() => controller.setImportProposal(null)}
               />
             ) : null}
           </div>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+/**
+ * Feedback contextual de gravação, upload ou aviso renderizado acima do composer
+ * (fica oculto quando não há atividade e não duplica o feedback dentro do modal Gerenciar).
+ */
+export function ChatDocumentsStatus({
+  controller,
+}: {
+  controller: ChatDocumentsController;
+}) {
+  if (controller.filesSheetOpen) return null;
+  if (!controller.recording && !controller.uploading && !controller.notice) {
+    return null;
+  }
+
+  return (
+    <div className="shrink-0 space-y-2">
+      {controller.recording && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive bg-destructive-subtle px-3 py-2 text-xs text-destructive-subtle-foreground"
+        >
+          <div className="flex items-center gap-2 font-medium">
+            <span
+              aria-hidden="true"
+              className="size-2.5 animate-pulse rounded-full bg-destructive motion-reduce:animate-none"
+            />
+            <span>Gravando nota de voz (máx. 2&nbsp;min)…</span>
+            <time className="font-mono tabular-nums">
+              {formatTimer(controller.recordSeconds)}
+            </time>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              className="min-h-9 pointer-coarse:min-h-11"
+              onClick={controller.stopAndSaveRecording}
+            >
+              <Square aria-hidden className="size-3.5" />
+              Parar e salvar
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="min-h-9 pointer-coarse:min-h-11"
+              onClick={controller.cancelRecording}
+              aria-label="Cancelar gravação"
+            >
+              <X aria-hidden className="size-4" />
+              Cancelar
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {controller.uploading && (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-lg border bg-muted/50 px-3 py-2 text-xs text-muted-foreground"
+        >
+          <Loader2
+            aria-hidden
+            className="size-3.5 animate-spin text-primary motion-reduce:animate-none"
+          />
+          <span>{controller.uploadLabel}</span>
+        </div>
+      )}
+
+      {controller.notice && (
+        <Alert variant={controller.notice.variant}>
+          <AlertDescription className="flex items-start justify-between gap-2 text-xs">
+            <span>{controller.notice.text}</span>
+            <button
+              type="button"
+              onClick={controller.dismissNotice}
+              aria-label="Fechar aviso"
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded hover:bg-muted pointer-coarse:size-11"
+            >
+              <X aria-hidden className="size-3.5" />
+            </button>
+          </AlertDescription>
+        </Alert>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Controles compactos de anexo (`Paperclip`) e áudio (`Mic`) integrados na barra do composer.
+ */
+export function ChatComposerMediaActions({
+  controller,
+}: {
+  controller: ChatDocumentsController;
+}) {
+  return (
+    <div className="flex items-center gap-1">
+      <Button
+        type="button"
+        size="icon-sm"
+        variant="ghost"
+        disabled={controller.busy}
+        className="text-muted-foreground hover:text-foreground"
+        onClick={controller.openFilePicker}
+        aria-label="Anexar arquivo"
+        title="Enviar PDF, print de grade, DOCX, TXT ou áudio (até 4 MB)"
+      >
+        <Paperclip aria-hidden className="size-4" />
+      </Button>
+      <Button
+        type="button"
+        size="icon-sm"
+        variant={controller.recording ? "destructive" : "ghost"}
+        disabled={controller.recording ? false : controller.busy}
+        className={cn(
+          !controller.recording && "text-muted-foreground hover:text-foreground",
+        )}
+        onClick={() => {
+          if (controller.recording) {
+            controller.stopAndSaveRecording();
+          } else {
+            void controller.startRecording();
+          }
+        }}
+        aria-label={
+          controller.recording ? "Parar e salvar gravação" : "Gravar áudio"
+        }
+        title={
+          controller.recording
+            ? "Parar e salvar nota de voz"
+            : "Gravar nota de voz diretamente pelo microfone (até 2 min)"
+        }
+      >
+        {controller.recording ? (
+          <Square aria-hidden className="size-3.5" />
+        ) : (
+          <Mic aria-hidden className="size-4" />
+        )}
+      </Button>
     </div>
   );
 }

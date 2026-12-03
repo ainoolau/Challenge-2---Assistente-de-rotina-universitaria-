@@ -300,6 +300,30 @@ def run_smoke(
         )
     )
 
+    # 7. Revogação LGPD (DELETE /sessions/me) + confirmação de invalidade (401)
+    code, revoke_body, _ = _request_json(opener, "DELETE", f"{base}/sessions/me")
+    revoke_ok = (
+        code == 200
+        and isinstance(revoke_body, dict)
+        and revoke_body.get("status") == "revoked"
+    )
+    checks.append(
+        (
+            "Revogação LGPD DELETE /sessions/me",
+            revoke_ok,
+            f"status={code}",
+        )
+    )
+
+    code, _, _ = _request_json(opener, "GET", f"{base}/sessions/me")
+    checks.append(
+        (
+            "Sessão pós-revogação GET /sessions/me (401)",
+            code == 401,
+            f"status={code}",
+        )
+    )
+
     print("=== VEZO SMOKE TEST E2E ===")
     all_ok = True
     for label, ok, info in checks:

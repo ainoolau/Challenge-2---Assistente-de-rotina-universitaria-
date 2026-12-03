@@ -97,6 +97,8 @@ export interface RebalanceProposal {
 // ===========================================================================
 
 export type ScheduleItemKind = ScheduleSlotKind | "study";
+export type WeekdayCode = "sun" | "mon" | "tue" | "wed" | "thu" | "fri" | "sat";
+export type ScheduleMutationScope = "occurrence" | "series";
 
 export interface HealthResponse {
   status: "ok";
@@ -158,6 +160,43 @@ export interface SessionRevokeResponse {
   message: string;
 }
 
+export interface PairingCodeResponse {
+  /** Código curto de uso único no formato "XXXX-XXXX-XXXX". */
+  code: string;
+  expires_at: IsoDateTime;
+  expires_in_seconds: number;
+  /** Caminho relativo com fragmento (`#code=`), ex.: "/conectar#code=XXXX-XXXX-XXXX". */
+  pair_path: string;
+}
+
+export interface SessionLinkRequest {
+  code: string;
+  device_label?: string | null;
+}
+
+export interface SessionDeviceInfo {
+  device_id: string;
+  device_label: string;
+  created_at: IsoDateTime;
+  last_used_at: IsoDateTime;
+  is_current: boolean;
+}
+
+export interface SessionDevicesResponse {
+  devices: SessionDeviceInfo[];
+  total: number;
+}
+
+export interface SessionLogoutResponse {
+  status: "logged_out";
+  message: string;
+}
+
+export interface SessionRevokeOthersResponse {
+  revoked_count: number;
+  remaining_devices: number;
+}
+
 export interface ScheduleItemCreate extends Interval {
   label: string;
   kind?: ScheduleItemKind;
@@ -194,12 +233,66 @@ export interface ScheduleItemResponse extends Interval {
   buffer_after_minutes: number;
   created_at: string;
   updated_at: string;
+  rule_id?: string | null;
+  is_recurring?: boolean;
+  occurrence_date?: string | null;
+}
+
+export interface RecurrenceDayEntry {
+  weekday: WeekdayCode;
+  start_time: LocalTime;
+  end_time: LocalTime;
+  modality: ScheduleModality;
+  buffer_before_minutes: number;
+  buffer_after_minutes: number;
+}
+
+export interface ScheduleRuleCreate {
+  label: string;
+  kind?: ScheduleItemKind;
+  fixed?: boolean;
+  allow_overlap?: boolean;
+  /** Data inicial "YYYY-MM-DD" (opcional; padrão hoje no fuso da sessão). */
+  start_date?: string | null;
+  /** Data final inclusiva "YYYY-MM-DD" ou null para repetição contínua. */
+  until_date?: string | null;
+  day_entries: RecurrenceDayEntry[];
+}
+
+export interface ScheduleRuleUpdate {
+  label?: string | null;
+  kind?: ScheduleItemKind | null;
+  fixed?: boolean | null;
+  allow_overlap?: boolean | null;
+  start_date?: string | null;
+  until_date?: string | null;
+  day_entries?: RecurrenceDayEntry[] | null;
+  clear_until_date?: boolean;
+}
+
+export interface ScheduleRuleResponse {
+  rule_id: string;
+  label: string;
+  kind: ScheduleItemKind;
+  fixed: boolean;
+  allow_overlap: boolean;
+  start_date: string;
+  until_date: string | null;
+  day_entries: RecurrenceDayEntry[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScheduleRuleListResponse {
+  rules: ScheduleRuleResponse[];
+  schedule_version: number;
 }
 
 export interface ScheduleListResponse {
   schedule_version: number;
   preferences: SessionPreferences;
   items: ScheduleItemResponse[];
+  rules?: ScheduleRuleResponse[];
   input_conflicts: string[];
   free_windows: Interval[];
 }

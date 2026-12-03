@@ -1,19 +1,20 @@
 "use client";
 
-import { CheckCircle2, Lock, Pencil, ShieldCheck } from "lucide-react";
+import { CheckCircle2, FileText, Lock, Pencil, ShieldCheck } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { formatFileSize } from "@/lib/file-validation";
 import { cn } from "@/lib/utils";
 
-import { MODALITY_LABELS } from "../routine/schedule-utils";
 import {
   KIND_LABEL,
-  commitmentOccurrenceKeys,
+  assessSleepWindow,
   formatBuffersLabel,
-  formatCommitmentSchedule,
+  formatCommitmentSummary,
   formatMinutesLabel,
+  formatRecurrencePeriod,
   formatTimezoneLabel,
   type CommitmentDraft,
   type StepId,
@@ -60,22 +61,40 @@ export function StepReview({
   consent,
   wellbeing,
   commitments,
+  attachments = [],
   savedKeys,
-  weekLabel,
   onGoTo,
 }: {
   consent: boolean;
   wellbeing: WellbeingDraft;
   commitments: CommitmentDraft[];
+  attachments?: File[];
   savedKeys: ReadonlySet<string>;
-  weekLabel: string;
   onGoTo: (step: StepId) => void;
 }) {
-  const pendingCount = commitments.reduce(
-    (total, c) =>
-      total + commitmentOccurrenceKeys(c).filter((key) => !savedKeys.has(key)).length,
-    0,
-  );
+  const pendingCommitments = commitments.filter((c) => !savedKeys.has(c.id));
+  const pendingWeekly = pendingCommitments.filter((c) => c.recurrenceMode === "weekly").length;
+  const pendingOnce = pendingCommitments.length - pendingWeekly;
+  const sleepAssessment = assessSleepWindow(wellbeing.sleepStart, wellbeing.sleepEnd);
+
+  function describePending(): string {
+    if (pendingCommitments.length === 0) {
+      return "Todos os compromissos já foram salvos.";
+    }
+    const parts: string[] = [];
+    if (pendingWeekly > 0) {
+      parts.push(
+        pendingWeekly === 1
+          ? "1 regra semanal recorrente"
+          : `${pendingWeekly} regras semanais recorrentes`,
+      );
+    }
+    if (pendingOnce > 0) {
+      parts.push(pendingOnce === 1 ? "1 evento pontual" : `${pendingOnce} eventos pontuais`);
+    }
+    const subject = parts.join(" e ");
+    return `${subject} ${pendingCommitments.length === 1 ? "será salvo" : "serão salvos"} na sua agenda.`;
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -110,7 +129,7 @@ export function StepReview({
           <Row label="Sono protegido">
             <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
               <Lock aria-hidden className="size-3.5" />
-              {wellbeing.sleepStart} – {wellbeing.sleepEnd}
+              {wellbeing.sleepStart} – {wellbeing.sleepEnd} ({sleepAssessment.formattedDuration})
             </span>
           </Row>
           <Row label="Bloco máximo de estudo">{formatMinutesLabel(wellbeing.maxBlockMinutes)}</Row>
@@ -129,15 +148,15 @@ export function StepReview({
           </p>
         ) : (
           <>
-            <p className="text-sm text-muted-foreground">
-              {pendingCount > 0
-                ? `${pendingCount} bloco(s) fixo(s) serão criados na semana de ${weekLabel}.`
-                : "Todos os compromissos já foram salvos."}
-            </p>
+            <p className="text-sm text-muted-foreground">{describePending()}</p>
             <ul className="flex flex-col gap-2">
               {commitments.map((c) => {
-                const keys = commitmentOccurrenceKeys(c);
-                const fullySaved = keys.length > 0 && keys.every((key) => savedKeys.has(key));
+                const fullySaved = savedKeys.has(c.id);
+                const periodLabel = formatRecurrencePeriod(c);
+                const buffersLabel =
+                  !c.hasFlexibleDays && c.modality !== "remoto"
+                    ? formatBuffersLabel(c.bufferBeforeMinutes, c.bufferAfterMinutes)
+                    : null;
                 return (
                   <li
                     key={c.id}
@@ -147,30 +166,13 @@ export function StepReview({
                       <span className="flex flex-wrap items-center gap-1.5 text-xs font-medium">
                         <span aria-hidden>{KIND_ICON[c.kind]}</span>
                         <span>{KIND_LABEL[c.kind]}</span>
-                        {c.modality !== "presencial" ? (
-                          <span>· {MODALITY_LABELS[c.modality]}</span>
-                        ) : null}
-                        {c.modality !== "remoto" &&
-                        formatBuffersLabel(
-                          c.bufferBeforeMinutes,
-                          c.bufferAfterMinutes,
-                        ) ? (
-                          <span>
-                            ·{" "}
-                            {formatBuffersLabel(
-                              c.bufferBeforeMinutes,
-                              c.bufferAfterMinutes,
-                            )}
-                          </span>
-                        ) : null}
+                        <span>· {periodLabel}</span>
+                        {buffersLabel ? <span>· {buffersLabel}</span> : null}
                         {c.allowOverlap ? <span>· Paralelo</span> : null}
                       </span>
                       <span className="line-clamp-2 text-sm font-semibold">{c.label}</span>
                       <span className="font-mono text-sm tabular-nums">
-                        {formatCommitmentSchedule(c)} ·{" "}
-                        <span className="whitespace-nowrap">
-                          {c.startTime} – {c.endTime}
-                        </span>
+                        {formatCommitmentSummary(c)}
                       </span>
                     </div>
                     {fullySaved ? (
@@ -188,6 +190,36 @@ export function StepReview({
           </>
         )}
       </ReviewSection>
+
+      {attachments.length > 0 ? (
+        <ReviewSection
+          title="Meus Arquivos"
+          onEdit={() => onGoTo("commitments")}
+          editLabel="Editar arquivos anexados"
+        >
+          <p className="text-sm text-muted-foreground">
+            {attachments.length === 1
+              ? "1 arquivo será enviado para Meus Arquivos ao confirmar:"
+              : `${attachments.length} arquivos serão enviados para Meus Arquivos ao confirmar:`}
+          </p>
+          <ul className="flex flex-col gap-1.5">
+            {attachments.map((file) => (
+              <li
+                key={file.name}
+                className="flex items-center justify-between gap-2 rounded-md border bg-secondary/40 px-3 py-2 text-sm"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <FileText aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                  <span className="truncate font-medium">{file.name}</span>
+                </span>
+                <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+                  {formatFileSize(file.size)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </ReviewSection>
+      ) : null}
     </div>
   );
 }

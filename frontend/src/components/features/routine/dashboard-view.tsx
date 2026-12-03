@@ -4,20 +4,31 @@ import {
   AlertTriangle,
   CalendarDays,
   CalendarPlus,
+  Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Clock,
   Download,
   Loader2,
   MessageSquareText,
+  Moon,
+  MoreVertical,
   Plus,
   RefreshCw,
   Shuffle,
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { ChatPanel } from "@/components/features/chat/chat-panel";
 import { useSession } from "@/components/providers/session-provider";
@@ -51,6 +62,7 @@ import {
   type RoutineViewMode,
   addDaysToKey,
   buildHorizonForDay,
+  buildHorizonForRange,
   buildHorizonForWeek,
   buildPlanningHorizon,
   classifyConflictError,
@@ -81,7 +93,7 @@ const VIEWS: readonly { value: RoutineViewMode; label: string }[] = [
   { value: "mes", label: "Mês" },
 ] as const;
 
-const WEEKDAY_HEADERS = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"] as const;
+const WEEKDAY_HEADERS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"] as const;
 
 type LastProposalRequest =
   | { type: "optimize"; payload: OptimizeScheduleRequest }
@@ -161,10 +173,10 @@ export function DashboardView() {
       <RoutinePanel />
       <aside
         aria-label="Assistente"
-        className="hidden min-w-0 border-l bg-card lg:block lg:px-6 lg:py-8"
+        className="hidden min-w-0 bg-card lg:block lg:border-l lg:border-border"
       >
-        <div className="sticky top-24">
-          <ChatPanel />
+        <div className="sticky top-16 flex h-[calc(100dvh-4rem)] flex-col overflow-hidden px-5 py-4">
+          <ChatPanel className="min-h-0 flex-1" />
         </div>
       </aside>
     </div>
@@ -180,14 +192,16 @@ function RoutinePanel() {
       aria-labelledby="rotina-titulo"
       className="flex min-w-0 flex-col gap-4 sm:gap-5 lg:px-8 lg:py-8"
     >
-      <header className="flex flex-col gap-1">
-        <h1 id="rotina-titulo" className="text-2xl font-semibold lg:text-3xl">
-          Sua rotina
-        </h1>
-        <p className="min-h-5 text-sm text-muted-foreground first-letter:uppercase">
-          {todayFormatted}
-        </p>
-      </header>
+      {state.status !== "authenticated" ? (
+        <header className="flex flex-col gap-1">
+          <h1 id="rotina-titulo" className="text-2xl font-semibold text-balance lg:text-3xl">
+            Sua rotina
+          </h1>
+          <p className="min-h-5 text-sm text-muted-foreground first-letter:uppercase">
+            {todayFormatted}
+          </p>
+        </header>
+      ) : null}
 
       {state.status === "loading" ? <ScheduleSkeleton /> : null}
 
@@ -210,6 +224,7 @@ function RoutinePanel() {
 
       {state.status === "authenticated" ? (
         <AuthenticatedRoutine
+          todayFormatted={todayFormatted}
           sessionTimezone={state.session.preferences.timezone}
           onSessionExpired={() => void refresh()}
         />
@@ -219,21 +234,30 @@ function RoutinePanel() {
 }
 
 function AuthenticatedRoutine({
+  todayFormatted,
   sessionTimezone,
   onSessionExpired,
 }: {
+  todayFormatted: string;
   sessionTimezone: string;
   onSessionExpired: () => void;
 }) {
   const todayKey = useTodayKey(sessionTimezone);
   const nowMs = useNowMs();
+  const actionsMenuId = useId();
 
   const [viewMode, setViewMode] = useState<RoutineViewMode>("semana");
   const [selectedDateKey, setSelectedDateKey] = useState<string | null>(null);
   const autoFocusedWeekRef = useRef(false);
   const anchorDateKey = selectedDateKey ?? todayKey;
 
-  const [showFreeWindows, setShowFreeWindows] = useState(true);
+  const [freeWindowsByView, setFreeWindowsByView] = useState<{
+    hoje: boolean;
+    semana: boolean;
+  }>({ hoje: true, semana: false });
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const actionsMenuRef = useRef<HTMLDivElement>(null);
+  const actionsButtonRef = useRef<HTMLButtonElement>(null);
   const [focusedWeekDay, setFocusedWeekDay] = useState<string | "all">("all");
 
   const [schedule, setSchedule] = useState<ScheduleListResponse | null>(null);
@@ -268,13 +292,17 @@ function AuthenticatedRoutine({
   const timeZone = schedule?.preferences.timezone ?? sessionTimezone;
 
   const weekKeys = useMemo(() => getWeekKeys(anchorDateKey), [anchorDateKey]);
+  const monthGrid = useMemo(() => getMonthGridKeys(anchorDateKey), [anchorDateKey]);
 
   const activeHorizon = useMemo<Interval>(() => {
     if (viewMode === "hoje") {
       return buildHorizonForDay(anchorDateKey, timeZone);
     }
+    if (viewMode === "mes") {
+      return buildHorizonForRange(monthGrid.days, timeZone);
+    }
     return buildHorizonForWeek(weekKeys, timeZone);
-  }, [viewMode, anchorDateKey, weekKeys, timeZone]);
+  }, [viewMode, anchorDateKey, weekKeys, monthGrid.days, timeZone]);
 
   const planningWindow = useMemo(
     () => buildPlanningHorizon(weekKeys, timeZone),
@@ -314,7 +342,7 @@ function AuthenticatedRoutine({
         setScheduleError(null);
         setLoadingSchedule(false);
 
-        // UX-01: ao abrir no fim da semana (ex.: domingo pós-onboarding) sem compromissos
+        // Ao abrir no fim da semana (ex.: sábado pós-onboarding) sem compromissos
         // restantes na semana atual, avança automaticamente para a próxima semana com eventos.
         if (!autoFocusedWeekRef.current && selectedDateKey === null && viewMode === "semana") {
           autoFocusedWeekRef.current = true;
@@ -371,6 +399,31 @@ function AuthenticatedRoutine({
     window.addEventListener("vezo:schedule-updated", triggerReload);
     return () => window.removeEventListener("vezo:schedule-updated", triggerReload);
   }, [triggerReload]);
+
+  // Fecha o menu ⋮ ao clicar fora ou pressionar Escape.
+  useEffect(() => {
+    if (!actionsMenuOpen) return;
+    function handlePointerDown(event: PointerEvent) {
+      if (
+        actionsMenuRef.current &&
+        !actionsMenuRef.current.contains(event.target as Node)
+      ) {
+        setActionsMenuOpen(false);
+      }
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setActionsMenuOpen(false);
+        actionsButtonRef.current?.focus();
+      }
+    }
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [actionsMenuOpen]);
 
   const goalsById = useMemo(
     () => Object.fromEntries(goals.map((g) => [g.goal_id, g])),
@@ -546,12 +599,7 @@ function AuthenticatedRoutine({
       const proposal = await api.schedule.optimize(request);
       setPendingProposal(proposal);
       setLastRequest({ type: "optimize", payload: request });
-      setFeedback({
-        variant: "warning",
-        title: "Proposta gerada — aguardando sua confirmação",
-        description:
-          "Revise os blocos tracejados abaixo e clique em Confirmar e aplicar para gravá-los na agenda.",
-      });
+      setFeedback(null);
     } catch (err) {
       const apiErr = isApiError(err)
         ? err
@@ -651,14 +699,7 @@ function AuthenticatedRoutine({
           : await api.schedule.reallocate(nextRequest.payload);
       setLastRequest(nextRequest);
       setPendingProposal(next);
-      setFeedback({
-        variant: "warning",
-        title: "Nova proposta calculada",
-        description:
-          excludedStudyDates.length > 0
-            ? "Os dias desmarcados foram evitados. Revise os novos blocos antes de confirmar."
-            : "Revise os novos blocos tracejados antes de confirmar.",
-      });
+      setFeedback(null);
     } catch (err) {
       setProposalError(
         isApiError(err)
@@ -691,11 +732,35 @@ function AuthenticatedRoutine({
   }
 
   if (loadingSchedule && !schedule) {
-    return <ScheduleSkeleton />;
+    return (
+      <>
+        <header className="flex flex-col gap-1">
+          <h1 id="rotina-titulo" className="text-2xl font-semibold text-balance lg:text-3xl">
+            Sua rotina
+          </h1>
+          <p className="min-h-5 text-sm text-muted-foreground first-letter:uppercase">
+            {todayFormatted}
+          </p>
+        </header>
+        <ScheduleSkeleton />
+      </>
+    );
   }
 
   if (scheduleError && !schedule) {
-    return <ErrorState error={scheduleError} onRetry={triggerReload} />;
+    return (
+      <>
+        <header className="flex flex-col gap-1">
+          <h1 id="rotina-titulo" className="text-2xl font-semibold text-balance lg:text-3xl">
+            Sua rotina
+          </h1>
+          <p className="min-h-5 text-sm text-muted-foreground first-letter:uppercase">
+            {todayFormatted}
+          </p>
+        </header>
+        <ErrorState error={scheduleError} onRetry={triggerReload} />
+      </>
+    );
   }
 
   if (!schedule) return null;
@@ -704,76 +769,146 @@ function AuthenticatedRoutine({
   const visibleWeekKeys =
     focusedWeekDay === "all" ? weekKeys : weekKeys.filter((k) => k === focusedWeekDay);
   const weekRangeLabel = `${formatDayHeader(weekKeys[0]).dayMonth} – ${formatDayHeader(weekKeys[6]).dayMonth}`;
-  const monthGrid = getMonthGridKeys(anchorDateKey);
+  const periodLabel =
+    viewMode === "semana"
+      ? `Semana ${weekRangeLabel}`
+      : viewMode === "mes"
+        ? monthGrid.monthLabel
+        : formatDayHeader(anchorDateKey).fullLabel;
+  const showFreeWindows =
+    viewMode === "hoje" ? freeWindowsByView.hoje : freeWindowsByView.semana;
+  const sleepStart = schedule.preferences.sleep_start.slice(0, 5);
+  const sleepEnd = schedule.preferences.sleep_end.slice(0, 5);
+
+  function toggleFreeWindowsForActiveView() {
+    if (viewMode === "mes") return;
+    setFreeWindowsByView((prev) => ({
+      ...prev,
+      [viewMode]: !prev[viewMode],
+    }));
+  }
 
   return (
     <div className="flex min-w-0 flex-col gap-4 sm:gap-5">
-      {/* Barra de ações rápidas + resumo da agenda */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge variant="secondary" className="font-mono">
-            {schedule.items.length} {schedule.items.length === 1 ? "compromisso" : "compromissos"}
-          </Badge>
-          {upcomingFreeWindows.length > 0 ? (
-            <Badge variant="outline">
-              <Clock aria-hidden />
-              {upcomingFreeWindows.length}{" "}
-              {upcomingFreeWindows.length === 1 ? "horário livre" : "horários livres"}
-            </Badge>
-          ) : null}
+      {/* Linha 1 do topo: título + data + CTA primário + menu ⋮ */}
+      <header className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <h1 id="rotina-titulo" className="text-2xl font-semibold text-balance lg:text-3xl">
+            Sua rotina
+          </h1>
+          <p className="min-h-5 text-sm text-muted-foreground first-letter:uppercase">
+            {todayFormatted}
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           <Button
             type="button"
-            variant="outline"
-            size="sm"
-            onClick={triggerReload}
-            disabled={loadingSchedule}
-            aria-label="Atualizar agenda"
-            className="shrink-0"
-          >
-            <RefreshCw aria-hidden className={cn(loadingSchedule && "animate-spin")} />
-            <span>Atualizar</span>
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void handleExportIcs()}
-            disabled={exportingIcs || schedule.items.length === 0}
-            aria-busy={exportingIcs}
-            aria-label={
-              schedule.items.length === 0
-                ? "Exportar agenda (.ics) indisponível: adicione compromissos primeiro"
-                : "Exportar agenda para Google Agenda, Apple ou Outlook (.ics)"
-            }
-            title="Exportar agenda (.ics) para Google Agenda, Apple ou Outlook"
-            className="shrink-0 pointer-coarse:min-w-11 sm:min-w-0"
-          >
-            {exportingIcs ? (
-              <Loader2 aria-hidden className="animate-spin" />
-            ) : (
-              <Download aria-hidden />
-            )}
-            <span className="hidden sm:inline">
-              {exportingIcs ? "Exportando..." : "Exportar .ics"}
-            </span>
-          </Button>
-          <Button
-            type="button"
-            size="sm"
             onClick={() => openCreateDialog(anchorDateKey)}
-            className="flex-1 sm:flex-none"
+            className="min-h-11 shrink-0"
           >
             <Plus aria-hidden />
             Novo compromisso
           </Button>
-        </div>
-      </div>
 
-      {/* Feedback de ações */}
-      {feedback ? (
+          <div ref={actionsMenuRef} className="relative">
+            <Button
+              ref={actionsButtonRef}
+              type="button"
+              variant="outline"
+              size="icon"
+              className="size-11 shrink-0"
+              aria-label="Mais ações da rotina"
+              aria-haspopup="menu"
+              aria-expanded={actionsMenuOpen}
+              aria-controls={actionsMenuId}
+              onClick={() => setActionsMenuOpen((open) => !open)}
+            >
+              <MoreVertical aria-hidden />
+            </Button>
+
+            {actionsMenuOpen ? (
+              <div
+                id={actionsMenuId}
+                role="menu"
+                aria-label="Ações da rotina"
+                className="absolute right-0 top-full z-40 mt-1.5 w-60 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={loadingSchedule}
+                  onClick={() => {
+                    setActionsMenuOpen(false);
+                    triggerReload();
+                  }}
+                  className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-muted focus-visible:bg-muted disabled:pointer-events-none disabled:opacity-50"
+                >
+                  <RefreshCw
+                    aria-hidden
+                    className={cn(
+                      "size-4 shrink-0 text-muted-foreground",
+                      loadingSchedule && "animate-spin motion-reduce:animate-none",
+                    )}
+                  />
+                  <span>Atualizar</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={exportingIcs || schedule.items.length === 0}
+                  onClick={() => {
+                    setActionsMenuOpen(false);
+                    void handleExportIcs();
+                  }}
+                  className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-muted focus-visible:bg-muted disabled:pointer-events-none disabled:opacity-50"
+                >
+                  {exportingIcs ? (
+                    <Loader2
+                      aria-hidden
+                      className="size-4 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none"
+                    />
+                  ) : (
+                    <Download aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                  )}
+                  <span>{exportingIcs ? "Exportando .ics…" : "Exportar .ics"}</span>
+                </button>
+
+                <div role="separator" className="my-1 h-px bg-border" />
+
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={viewMode === "mes" ? false : showFreeWindows}
+                  disabled={viewMode === "mes"}
+                  onClick={() => {
+                    toggleFreeWindowsForActiveView();
+                    setActionsMenuOpen(false);
+                  }}
+                  className="flex min-h-11 w-full items-center justify-between gap-2.5 rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-muted focus-visible:bg-muted disabled:pointer-events-none disabled:opacity-50"
+                >
+                  <span>Mostrar janelas livres</span>
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "flex size-4 shrink-0 items-center justify-center rounded border",
+                      viewMode !== "mes" && showFreeWindows
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-input bg-background",
+                    )}
+                  >
+                    {viewMode !== "mes" && showFreeWindows ? <Check className="size-3" /> : null}
+                  </span>
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </header>
+
+      {/* Feedback de ações (não duplica alerta warning quando ProposalReviewPanel está visível) */}
+      {feedback && !(pendingProposal && feedback.variant === "warning") ? (
         <Alert variant={feedback.variant}>
           {feedback.variant === "success" ? (
             <CheckCircle2 aria-hidden />
@@ -809,18 +944,27 @@ function AuthenticatedRoutine({
               ? "1 conflito entre compromissos fixos detectado"
               : `${conflicts.length} conflitos entre compromissos fixos detectados`}
           </AlertTitle>
-          <AlertDescription className="flex min-w-0 flex-col gap-3">
+          <AlertDescription className="flex min-w-0 flex-col gap-2.5">
             <p className="break-words">
               O Vezo <strong>nunca move compromissos fixos sozinho</strong>. Revise os horários
-              sobrepostos abaixo, converse com o assistente ou rebalanceie seus blocos flexíveis:
+              sobrepostos ou rebalanceie seus blocos flexíveis.
             </p>
-            <ul className="list-disc space-y-1 pl-4 text-xs">
-              {conflicts.map((msg, idx) => (
-                <li key={idx} className="break-words">
-                  {msg}
-                </li>
-              ))}
-            </ul>
+            <details className="group">
+              <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1 text-xs font-medium underline underline-offset-4 select-none sm:min-h-8 [&::-webkit-details-marker]:hidden">
+                <ChevronDown
+                  aria-hidden
+                  className="size-3.5 transition-transform motion-reduce:transition-none group-open:rotate-180"
+                />
+                Ver {conflicts.length} {conflicts.length === 1 ? "detalhe" : "detalhes"}
+              </summary>
+              <ul className="mt-2 list-disc space-y-1 pl-4 text-xs">
+                {conflicts.map((msg, idx) => (
+                  <li key={idx} className="break-words">
+                    {msg}
+                  </li>
+                ))}
+              </ul>
+            </details>
             <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
               <Button asChild size="sm" variant="outline" className="w-full sm:w-auto">
                 <Link href="/chat">
@@ -860,13 +1004,13 @@ function AuthenticatedRoutine({
         />
       ) : null}
 
-      {/* Abas Hoje / Semana / Mês */}
+      {/* Linha 2 do topo: seletor Hoje | Semana | Mês + controles compactos < Hoje > */}
       <Tabs
         value={viewMode}
         onValueChange={(value) => setViewMode(value as RoutineViewMode)}
         className="min-w-0 gap-3.5"
       >
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
           <TabsList
             aria-label="Período da agenda"
             className="grid h-auto w-full grid-cols-3 sm:inline-flex sm:w-fit"
@@ -882,95 +1026,58 @@ function AuthenticatedRoutine({
             ))}
           </TabsList>
 
-          <div className="flex items-center justify-between gap-2 sm:justify-end">
-            <Button
-              type="button"
-              variant="outline"
-              size="icon-sm"
-              onClick={() => shiftPeriod(-1)}
-              aria-label="Período anterior"
-              className="shrink-0"
+          <div className="flex min-w-0 items-center justify-between gap-2 sm:justify-end">
+            <span
+              title={periodLabel}
+              className="min-w-0 truncate text-sm font-medium text-foreground tabular-nums"
             >
-              <ChevronLeft aria-hidden />
-            </Button>
-
-            <span className="min-w-0 flex-1 truncate text-center text-sm font-medium text-foreground sm:hidden">
-              {viewMode === "semana"
-                ? `Semana ${weekRangeLabel}`
-                : viewMode === "mes"
-                  ? monthGrid.monthLabel
-                  : formatDayHeader(anchorDateKey).fullLabel}
+              {periodLabel}
             </span>
 
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={jumpToToday}
-              className="hidden shrink-0 sm:inline-flex"
-            >
-              Hoje
-            </Button>
-
-            <Button
-              type="button"
-              variant="outline"
-              size="icon-sm"
-              onClick={() => shiftPeriod(1)}
-              aria-label="Próximo período"
-              className="shrink-0"
-            >
-              <ChevronRight aria-hidden />
-            </Button>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                onClick={() => shiftPeriod(-1)}
+                aria-label="Período anterior"
+                className="shrink-0"
+              >
+                <ChevronLeft aria-hidden />
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={jumpToToday}
+                className="shrink-0 px-2.5"
+              >
+                Hoje
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                onClick={() => shiftPeriod(1)}
+                aria-label="Próximo período"
+                className="shrink-0"
+              >
+                <ChevronRight aria-hidden />
+              </Button>
+            </div>
           </div>
-        </div>
-
-        {/* Subbarra: atalho Hoje (mobile) + período (desktop) + toggle de janelas livres */}
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={jumpToToday}
-            className="shrink-0 sm:hidden"
-          >
-            Ir para hoje
-          </Button>
-
-          {viewMode !== "mes" ? (
-            <span className="hidden font-medium text-foreground sm:inline">
-              {viewMode === "semana"
-                ? `Semana ${weekRangeLabel}`
-                : formatDayHeader(anchorDateKey).fullLabel}
-            </span>
-          ) : (
-            <span className="hidden sm:inline" />
-          )}
-
-          {viewMode !== "mes" ? (
-            <label className="inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-lg border bg-card px-3 py-1 text-xs font-medium text-foreground select-none">
-              <input
-                type="checkbox"
-                checked={showFreeWindows}
-                onChange={(e) => setShowFreeWindows(e.target.checked)}
-                className="size-4 accent-primary"
-              />
-              Janelas livres
-            </label>
-          ) : null}
         </div>
 
         {/* ==================== VISÃO SEMANA ==================== */}
         <TabsContent value="semana" className="flex min-w-0 flex-col gap-3.5">
-          {/* Seletor semanal de 7 dias em grade fixa (sem rolagem horizontal em telas móveis) */}
+          {/* Seletor semanal de 7 dias (Dom a Sáb) em grade fixa */}
           <div className="flex min-w-0 flex-col gap-2">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="text-muted-foreground">
-                {focusedWeekDay === "all"
-                  ? "Mostrando a semana toda · toque em um dia para filtrar"
-                  : `Filtrando ${formatDayHeader(focusedWeekDay).weekdayShort} · ${formatDayHeader(focusedWeekDay).dayMonth}`}
-              </span>
-              {focusedWeekDay !== "all" ? (
+            {focusedWeekDay !== "all" ? (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-muted-foreground">
+                  Filtrando {formatDayHeader(focusedWeekDay).weekdayShort} ·{" "}
+                  {formatDayHeader(focusedWeekDay).dayMonth}
+                </span>
                 <Button
                   type="button"
                   variant="ghost"
@@ -980,8 +1087,8 @@ function AuthenticatedRoutine({
                 >
                   Ver todos (7)
                 </Button>
-              ) : null}
-            </div>
+              </div>
+            ) : null}
 
             <div
               className="grid grid-cols-7 gap-1 sm:gap-1.5"
@@ -1038,7 +1145,7 @@ function AuthenticatedRoutine({
                       ) : count > 0 ? (
                         <span
                           className={cn(
-                            "rounded-full px-1 font-mono text-[0.625rem] leading-none font-semibold",
+                            "rounded-full px-1 font-mono text-[0.625rem] leading-none font-semibold tabular-nums",
                             isSelected
                               ? "bg-primary-foreground/20 text-primary-foreground"
                               : "bg-primary/15 text-primary",
@@ -1094,7 +1201,7 @@ function AuthenticatedRoutine({
                       <div className="flex min-w-0 items-center gap-1.5">
                         <CardTitle className="truncate text-sm font-semibold">
                           {header.weekdayShort} ·{" "}
-                          <span className="font-mono">{header.dayMonth}</span>
+                          <span className="font-mono tabular-nums">{header.dayMonth}</span>
                         </CardTitle>
                         {isToday ? (
                           <Badge className="bg-highlight font-semibold text-highlight-foreground">
@@ -1105,7 +1212,9 @@ function AuthenticatedRoutine({
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1.5">
-                        <Badge variant={load.badgeVariant}>{load.label}</Badge>
+                        {load.level === "intensa" || load.level === "sobrecarga" ? (
+                          <Badge variant={load.badgeVariant}>{load.label}</Badge>
+                        ) : null}
                         <Button
                           type="button"
                           variant="ghost"
@@ -1180,13 +1289,33 @@ function AuthenticatedRoutine({
                       });
                     })()}
 
-                    <div className="pt-1">
-                      <ProtectedSleepCard preferences={schedule.preferences} compact />
-                    </div>
                   </CardContent>
                 </Card>
               );
             })}
+          </div>
+
+          {/* Rodapé único discreto de sono protegido na Visão Semana */}
+          <div
+            role="region"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slot-sleep/40 bg-slot-sleep-bg/60 px-3 py-2 text-xs text-slot-sleep-fg"
+            aria-label={`Sono protegido todos os dias das ${sleepStart} às ${sleepEnd}`}
+          >
+            <span className="inline-flex flex-wrap items-center gap-1.5">
+              <Moon aria-hidden className="size-3.5 shrink-0" />
+              <span>
+                Sono protegido todos os dias:{" "}
+                <span className="font-mono font-semibold tabular-nums">
+                  {sleepStart} – {sleepEnd}
+                </span>
+              </span>
+            </span>
+            <Link
+              href="/ajustes"
+              className="inline-flex min-h-11 shrink-0 items-center font-medium underline underline-offset-4 hover:opacity-80 sm:min-h-8"
+            >
+              Ajustar
+            </Link>
           </div>
         </TabsContent>
 
@@ -1296,12 +1425,7 @@ function AuthenticatedRoutine({
         <TabsContent value="mes" className="flex min-w-0 flex-col gap-3">
           <Card className="min-w-0 [--card-spacing:--spacing(3.5)] sm:[--card-spacing:--spacing(4)]">
             <CardHeader className="pb-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <CardTitle className="text-base">{monthGrid.monthLabel}</CardTitle>
-                <span className="text-xs text-muted-foreground">
-                  Toque em um dia para ver os detalhes
-                </span>
-              </div>
+              <CardTitle className="text-base">{monthGrid.monthLabel}</CardTitle>
             </CardHeader>
             <CardContent className="px-2 sm:px-(--card-spacing)">
               <div className="grid grid-cols-7 gap-1 text-center text-[0.7rem] font-semibold text-muted-foreground sm:text-xs">
@@ -1322,16 +1446,40 @@ function AuthenticatedRoutine({
                   const hasDayConflict =
                     !isPastDay && dayItems.some((item) => itemHasConflict(item, conflicts));
 
+                  const ariaParts: string[] = [
+                    `${formatDayHeader(dayKey).fullLabel}${isToday ? " (Hoje)" : ""}`,
+                  ];
+                  if (dayItems.length > 0) {
+                    ariaParts.push(
+                      `${dayItems.length} ${dayItems.length === 1 ? "compromisso" : "compromissos"}`,
+                    );
+                  }
+                  if (dayProposed.length > 0) {
+                    ariaParts.push(
+                      `${dayProposed.length} ${dayProposed.length === 1 ? "proposta" : "propostas"}`,
+                    );
+                  }
+                  if (dayDeadlines.length > 0) {
+                    ariaParts.push(`Prazo: ${dayDeadlines.map((g) => g.title).join(", ")}`);
+                  }
+                  if (hasDayConflict) {
+                    ariaParts.push("Conflito detectado");
+                  }
+                  if (ariaParts.length === 1) {
+                    ariaParts.push("Sem compromissos");
+                  }
+
                   return (
                     <button
                       key={dayKey}
                       type="button"
+                      aria-label={ariaParts.join(", ")}
                       onClick={() => {
                         setSelectedDateKey(dayKey);
                         setViewMode("hoje");
                       }}
                       className={cn(
-                        "flex min-h-12 min-w-0 flex-col items-center justify-between rounded-md border p-1 text-center transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring sm:min-h-14 sm:items-start sm:p-1.5 sm:text-left",
+                        "flex min-h-12 min-w-0 flex-col items-center justify-between rounded-md border p-1.5 text-center transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring sm:min-h-14",
                         !inMonth && "opacity-45",
                         inMonth && isPastDay && "opacity-75",
                         isToday && "border-primary bg-accent/50",
@@ -1341,36 +1489,52 @@ function AuthenticatedRoutine({
                       <span className="font-mono text-xs font-semibold tabular-nums">
                         {dayKey.slice(8, 10)}
                       </span>
-                      <div className="flex max-w-full flex-wrap items-center justify-center gap-0.5 sm:justify-start sm:gap-1">
+                      <span
+                        aria-hidden
+                        className="flex h-2 items-center justify-center gap-1"
+                      >
                         {dayItems.length > 0 ? (
                           <span
                             className={cn(
-                              "rounded px-1 font-mono text-[0.625rem] font-semibold leading-tight",
-                              isPastDay
-                                ? "bg-muted text-muted-foreground"
-                                : "bg-primary/15 text-primary",
+                              "size-1.5 rounded-full",
+                              isPastDay ? "bg-muted-foreground/60" : "bg-primary",
                             )}
-                          >
-                            {dayItems.length}
-                          </span>
+                          />
                         ) : null}
                         {dayProposed.length > 0 ? (
-                          <span className="rounded border border-dashed border-slot-study-proposed px-0.5 font-mono text-[0.625rem] font-semibold leading-tight text-slot-study-proposed-fg sm:px-1">
-                            +{dayProposed.length}
-                          </span>
+                          <span className="size-1.5 rounded-full bg-slot-study-proposed" />
                         ) : null}
                         {dayDeadlines.length > 0 ? (
-                          <span
-                            className="rounded bg-warning-accent px-1 font-mono text-[0.625rem] font-semibold leading-tight text-warning-accent-foreground"
-                            title={`Prazo: ${dayDeadlines.map((g) => g.title).join(", ")}`}
-                          >
-                            P
-                          </span>
+                          <span className="size-1.5 rounded-full bg-warning-accent" />
                         ) : null}
-                      </div>
+                        {hasDayConflict ? (
+                          <span className="size-1.5 rounded-full bg-destructive" />
+                        ) : null}
+                      </span>
                     </button>
                   );
                 })}
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t pt-2.5 text-xs text-muted-foreground">
+                <span className="inline-flex items-center gap-1.5">
+                  <span aria-hidden className="size-1.5 rounded-full bg-primary" />
+                  Compromisso
+                </span>
+                {proposedBlocks.length > 0 ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span aria-hidden className="size-1.5 rounded-full bg-slot-study-proposed" />
+                    Proposta
+                  </span>
+                ) : null}
+                <span className="inline-flex items-center gap-1.5">
+                  <span aria-hidden className="size-1.5 rounded-full bg-warning-accent" />
+                  Prazo / meta
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span aria-hidden className="size-1.5 rounded-full bg-destructive" />
+                  Conflito
+                </span>
               </div>
             </CardContent>
           </Card>
@@ -1420,12 +1584,7 @@ function AuthenticatedRoutine({
           setPendingProposal(proposal);
           setLastRequest({ type: "reallocate", payload: req });
           setProposalError(null);
-          setFeedback({
-            variant: "warning",
-            title: "Proposta de rebalanceamento pronta para revisão",
-            description:
-              "Confira o antes e depois abaixo. Nenhuma alteração foi salva até você confirmar.",
-          });
+          setFeedback(null);
         }}
       />
     </div>

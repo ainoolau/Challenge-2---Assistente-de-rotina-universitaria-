@@ -15,7 +15,7 @@ from src.agents.orchestrator import MultiAgentOrchestrator
 from src.agents.research_agent import QdrantRetriever, ResearchAgent
 from src.agents.validation_agent import ValidationAgent
 
-from .storage import SessionRecord, VezoStore
+from .storage import SessionRecord, VezoStore, hash_session_token
 
 SESSION_COOKIE_NAME = "vezo_session"
 
@@ -32,13 +32,31 @@ def get_store(request: Request) -> VezoStore:
     return store
 
 
-def require_authenticated_session(
-    request: Request,
+def extract_session_token(
     vezo_session: Annotated[str | None, Cookie(alias=SESSION_COOKIE_NAME)] = None,
     x_session_token: Annotated[str | None, Header(alias="X-Session-Token")] = None,
+) -> str | None:
+    """Extrai o token opaco atual do cookie HttpOnly ou fallback X-Session-Token."""
+    return vezo_session or x_session_token
+
+
+def require_session_token(
+    raw_token: Annotated[str | None, Depends(extract_session_token)],
+) -> str:
+    """Exige presença do token opaco atual (para logout e gestão de dispositivos)."""
+    if not raw_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sessão ausente. Crie uma sessão em POST /sessions.",
+        )
+    return raw_token
+
+
+def require_authenticated_session(
+    request: Request,
+    raw_token: Annotated[str | None, Depends(extract_session_token)],
 ) -> SessionRecord:
     """Autentica a sessão por cookie HttpOnly ou fallback opcional X-Session-Token."""
-    raw_token = vezo_session or x_session_token
     if not raw_token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -51,6 +69,12 @@ def require_authenticated_session(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token de sessão inválido ou expirado.",
         )
+    now_provider = getattr(request.app.state, "now_provider", None)
+    current_now = now_provider() if callable(now_provider) else None
+    store.touch_session_token_if_stale(
+        hash_session_token(raw_token),
+        now=current_now,
+    )
     return session
 
 
@@ -70,6 +94,7 @@ def require_session(
 
 
 StoreDep = Annotated[VezoStore, Depends(get_store)]
+CurrentTokenDep = Annotated[str, Depends(require_session_token)]
 AuthenticatedSessionDep = Annotated[
     SessionRecord, Depends(require_authenticated_session)
 ]
