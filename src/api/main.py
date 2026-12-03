@@ -325,6 +325,43 @@ class _NoStoreAuthenticatedMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
+def _is_db_on_persistent_mount(db_path: Path) -> bool:
+    """Detecta no Linux se o diretório do SQLite está em um mount dedicado (ex.: Azure Files em /data)."""
+    mounts_file = Path("/proc/mounts")
+    if not mounts_file.is_file():
+        return False
+    try:
+        resolved = str(db_path.resolve().parent)
+        best_mount = ""
+        best_fstype = ""
+        for line in mounts_file.read_text(
+            encoding="utf-8", errors="ignore"
+        ).splitlines():
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            mount_point = parts[1].replace("\\040", " ")
+            fstype = parts[2]
+            if resolved == mount_point or resolved.startswith(
+                mount_point.rstrip("/") + "/"
+            ):
+                if len(mount_point) > len(best_mount):
+                    best_mount = mount_point
+                    best_fstype = fstype
+        return bool(
+            best_mount
+            and best_mount != "/"
+            and best_fstype not in {"overlay", "tmpfs", "ramfs", "rootfs"}
+        )
+    except OSError:
+        return False
+
+
+def _resolved_git_sha() -> str:
+    raw = os.getenv("VEZO_GIT_SHA", "dev").strip()
+    return raw[:7] if raw else "dev"
+
+
 def create_app(
     *,
     db_path: str | Path | None = None,
@@ -403,7 +440,9 @@ def create_app(
         qdrant_configured, qdrant_ok = _probe_qdrant_health()
         return HealthResponse(
             status="ok",
+            git_sha=_resolved_git_sha(),
             db_ok=store_dep.ping(),
+            db_persistent=_is_db_on_persistent_mount(store_dep.db_path),
             qdrant_configured=qdrant_configured,
             qdrant_ok=qdrant_ok,
             llm_configured=bool(os.getenv("GROQ_API_KEY")),

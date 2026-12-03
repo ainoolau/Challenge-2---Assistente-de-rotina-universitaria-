@@ -58,6 +58,8 @@ def test_health_and_openapi_contract(api_client):
     data = health.json()
     assert data["status"] == "ok"
     assert data["db_ok"] is True
+    assert isinstance(data["git_sha"], str) and len(data["git_sha"]) >= 3
+    assert isinstance(data["db_persistent"], bool)
     assert "qdrant_ok" in data
 
     spec = client.get("/openapi.json")

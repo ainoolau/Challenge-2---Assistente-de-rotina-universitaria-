@@ -25,7 +25,9 @@ ScheduleItemKind = Literal["sleep", "work", "class", "commute", "study", "other"
 class HealthResponse(Contract):
     status: Literal["ok"] = "ok"
     version: str = "0.1.0"
+    git_sha: str = "dev"
     db_ok: bool = True
+    db_persistent: bool = False
     qdrant_configured: bool = False
     qdrant_ok: bool = False
     llm_configured: bool = False
