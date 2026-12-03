@@ -59,6 +59,14 @@
   - **`#37` (`[US-F2-02]`) e `#30` (`[EPIC-F2-01]`):** fechados como **concluídos para o escopo do MVP** após entrega de `#3`, `#36`, `#50`, `#51`, `#80`, `#81` e PR `#107`.
   - **Itens mantidos fora do escopo crítico do MVP (registro consolidado):** `#16` (`[TASK-F3-02]` Fine-Tuning de Embeddings — preservado em `Backlog` como referência histórica `M-04`), `#52` (`[TASK-F2-04]` — pós-MVP), `#53` (`[TASK-F2-05]` — dispensado por cobertura P0) e `#70` (`[TASK-F4-06]` Exportação `.ics` — `P2`, somente se sobrar tempo após `#83` Deploy Público e `#85` Pitch/Demo Final).
 
+### `M-10` — Fixes de Produção Pós-Testes Mobile (`PR #112`) e Próximas Frentes em Avaliação (`02/12/2026`)
+- **Consolidado em `develop` (`PR #112`):**
+  - **Persistência:** cookie `vezo_session` com `Max-Age=2592000` (30d) + sliding expiration + `Cache-Control: no-store, private` + `VezoStore` endurecido (`RLock`, `journal_mode=DELETE`, `busy_timeout=15000`, `synchronous=FULL`) para montagem de **Azure Files em `/data`** (`nobrl`, `docs/deploy_mvp.md §3.1`).
+  - **LGPD & Ajustes:** `POST /sessions` exige `consent_accepted=True`, `/preferences` bloqueia `false`, `require_session` bloqueia sessões sem aceite (`403`), novo `DELETE /sessions/me` limpa Qdrant privado + SQLite + cookie; navegação oculta antes do aceite e rota dedicada `/ajustes` sem checkbox desmarcável.
+  - **Uploads multimodais & CI leve:** constantes e `ExtractionValidationError` isolados em `src/data_pipeline/limits.py` (sem dependências pesadas como `pymupdf`/`whisper`, mantendo o CI leve verde); limites por tipo alinhados ao teto de `4,5 MB` da Vercel Hobby (TXT 1 MB, DOCX 3 MB, PDF/imagem/áudio 4 MB, 10 arquivos/sessão), gate anti-silêncio/alucinação Whisper e gate OCR `image_to_data` calibrados `25/25` em `data/samples/`; novo `DELETE /documents/{filename}`.
+  - **UX Mobile:** `TimePickerField` (passos de 5 min) substituindo `<input type="time">` (evita corte no Android), layout mobile compacto do Chat com modal de Meus Arquivos e cartão educativo de escopo.
+- **Frentes registradas para debate na próxima sessão (após QA externo):** ver [`docs/proposta_multiplataforma_e_ux_clean.md`](proposta_multiplataforma_e_ux_clean.md) — contém especificação comparativa de **Acesso Multiplataforma** (Opção A: QR Code + Código curto 5 min sem PII vs. Opção B: conta leve) e a **Auditoria de Poluição Visual do PWA** (7 focos + roadmap `UX-01..UX-05` + skills públicas `vercel-labs/agent-skills: web-design-guidelines` e `anthropics/skills: frontend-design`).
+
 ---
 
 ## 2. Armadilhas Operacionais e Contratos Críticos
