@@ -89,9 +89,46 @@ O workflow `.github/workflows/docker-publish.yml` constrói o `Dockerfile` (`PRE
 !!! tip "Contorno do erro `AppLogsConfiguration.Destination` no Portal do Azure"
     Se o assistente automático do Portal falhar na criação do `managedEnvironment` com *"Azure Monitor Log Destination is not supported on express environments"*, clique em **Reimplantar → Editar modelo** e remova o bloco `"appLogsConfiguration"` do recurso `Microsoft.App/managedEnvironments` (mantendo `"workloadProfiles"` e `"scale": {"minReplicas": 0, "maxReplicas": 1}`).
 
-### 3.1. Persistência do SQLite (`/data/vezo.db`) com Azure Files (sobrevive ao Scale-to-Zero)
+### 3.1. Persistência do SQLite (`/data/vezo.db`) com Azure Blob Snapshot Sync *(recomendado para Express Environments)* ou Azure Files
 
-Para que a agenda e a sessão dos alunos **não sejam apagadas** quando o contêiner hiberna (`minReplicas: 0`) ou em novos deploys, monte um **Azure File Share (`Standard_LRS`, 1 GiB — ~US$ 0,03–0,06/mês no Azure for Students)** em `/data`:
+> **Nota sobre Azure for Students (Express Environments):** ambientes *Express* do Azure Container Apps **não suportam montagem de volumes `Storage` (Azure Files)** (`ExpressEnvironmentResourceNotSupported`). Nesse caso, use o **Azure Blob Snapshot Sync** embutido em `src/api/blob_sync.py` (~US$ 0,02/mês, zero dependências extras, sobrevive a *scale-to-zero* `minReplicas: 0`, restarts e deploys).
+
+#### Opção A (Express Environment — Recomendada): Azure Blob Snapshot Sync via `VEZO_DB_BLOB_SAS_URL`
+
+1. Registre `Microsoft.Storage`, crie o Storage Account (se ainda não existir), crie o container privado `vezo-db` e gere uma SAS URL com escopo mínimo (`rcw`, HTTPS-only):
+
+```bash
+az provider register --namespace Microsoft.Storage --wait
+
+STORAGE_ACCOUNT="<SEU_STORAGE_ACCOUNT>" # ex.: stvezomvpf21520
+STORAGE_KEY=$(az storage account keys list -g rg-vezo-mvp -n "$STORAGE_ACCOUNT" --query "[0].value" -o tsv)
+
+az storage container create \
+  --name vezo-db \
+  --account-name "$STORAGE_ACCOUNT" \
+  --account-key "$STORAGE_KEY" \
+  --public-access off
+
+EXPIRY=$(date -u -d "+90 days" '+%Y-%m-%dT%H:%MZ')
+SAS_TOKEN=$(az storage container generate-sas \
+  --name vezo-db \
+  --account-name "$STORAGE_ACCOUNT" \
+  --account-key "$STORAGE_KEY" \
+  --permissions rcw \
+  --expiry "$EXPIRY" \
+  --https-only -o tsv)
+
+BLOB_SAS_URL="https://${STORAGE_ACCOUNT}.blob.core.windows.net/vezo-db/vezo.db?${SAS_TOKEN}"
+
+az containerapp secret set -n vezo-api -g rg-vezo-mvp --secrets "vezo-db-blob-sas-url=$BLOB_SAS_URL"
+az containerapp update -n vezo-api -g rg-vezo-mvp --set-env-vars "VEZO_DB_BLOB_SAS_URL=secretref:vezo-db-blob-sas-url"
+```
+
+2. Com `Active Revisions Mode = Single` e `maxReplicas = 1`, o `VezoStore` restaura `/data/vezo.db` no startup, envia snapshots consistentes (`sqlite3.Connection.backup`) após cada escrita (zero PUT em leituras `GET`) e faz flush no shutdown gracioso. Em `GET /api/health`, confirme **`"db_persistent": true`**.
+
+#### Opção B (Ambientes Standard com Workload Profiles): Volume Azure Files em `/data`
+
+Para ambientes Standard (não-Express), também é possível montar um **Azure File Share (`Standard_LRS`, 1 GiB)** em `/data`:
 
 1. No Azure CLI (ou Portal → Contas de Armazenamento), crie o File Share e conecte-o ao ambiente do Container App (use os mesmos nomes do seu grupo de recursos/ambiente):
 
