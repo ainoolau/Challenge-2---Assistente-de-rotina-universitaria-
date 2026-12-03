@@ -101,22 +101,21 @@ export function dateKeyToWeekdayIndex(dateKey: string): number {
   return new Date(Date.UTC(y ?? 2026, (m ?? 1) - 1, d ?? 1)).getUTCDay();
 }
 
-/** Retorna a segunda-feira da semana que contém `dateKey`. */
+/** Retorna o domingo da semana que contém `dateKey`. */
 export function startOfWeekKey(dateKey: string): string {
   const [y, m, d] = dateKey.split("-").map(Number);
   const utc = new Date(Date.UTC(y, (m ?? 1) - 1, d ?? 1));
-  const day = utc.getUTCDay(); // 0=dom, 1=seg...
-  const diffToMonday = day === 0 ? -6 : 1 - day;
-  return addDaysToKey(dateKey, diffToMonday);
+  const day = utc.getUTCDay(); // 0=dom, 1=seg, ..., 6=sáb
+  return addDaysToKey(dateKey, -day);
 }
 
-/** Retorna os 7 dateKeys da semana (segunda a domingo). */
+/** Retorna os 7 dateKeys da semana (domingo a sábado). */
 export function getWeekKeys(anchorDateKey: string): string[] {
-  const monday = startOfWeekKey(anchorDateKey);
-  return Array.from({ length: 7 }, (_, i) => addDaysToKey(monday, i));
+  const sunday = startOfWeekKey(anchorDateKey);
+  return Array.from({ length: 7 }, (_, i) => addDaysToKey(sunday, i));
 }
 
-/** Retorna a grade do mês (35 ou 42 células iniciando na segunda-feira). */
+/** Retorna a grade do mês (35 ou 42 células iniciando no domingo). */
 export function getMonthGridKeys(anchorDateKey: string): {
   monthLabel: string;
   currentMonthPrefix: string;

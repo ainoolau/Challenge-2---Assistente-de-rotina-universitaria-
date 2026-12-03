@@ -66,7 +66,7 @@ export function GoalsPanel({
   onOpenReallocate,
 }: GoalsPanelProps) {
   const formId = useId();
-  const [showForm, setShowForm] = useState(goals.length === 0);
+  const [showForm, setShowForm] = useState(false);
   const [title, setTitle] = useState("");
   const [duration, setDuration] = useState("120");
   const [deadlineDate, setDeadlineDate] = useState(() => addDaysToKey(anchorDateKey, 3));
@@ -143,9 +143,7 @@ export function GoalsPanel({
           </Button>
         </div>
         <CardDescription>
-          Adicione entregas, provas, estudos, projetos ou preparações de trabalho com prazo e
-          prioridade. Você não precisa escolher o horário: o Vezo encaixa nos espaços livres,
-          respeitando seu sono e compromissos fixos.
+          Cadastre provas, entregas e estudos com prazo para o Vezo encaixar nos espaços livres.
         </CardDescription>
       </CardHeader>
 
@@ -235,10 +233,11 @@ export function GoalsPanel({
         ) : null}
 
         {sortedGoals.length === 0 ? (
-          <p className="rounded-lg border border-dashed px-3 py-4 text-center text-sm text-muted-foreground">
-            Nenhuma demanda cadastrada ainda. Adicione uma tarefa com prazo acima para o Vezo
-            sugerir os melhores horários livres na sua semana.
-          </p>
+          !showForm ? (
+            <p className="rounded-lg border border-dashed px-3 py-3.5 text-center text-sm text-muted-foreground">
+              Nenhuma demanda cadastrada. Clique em Nova demanda para adicionar.
+            </p>
+          ) : null
         ) : (
           <ul className="flex min-w-0 flex-col gap-2">
             {sortedGoals.map((goal) => {
@@ -309,7 +308,7 @@ export function GoalsPanel({
             className="h-auto min-h-11 w-full whitespace-normal py-2 text-center sm:w-auto"
           >
             <Shuffle aria-hidden />
-            Adicionar imprevisto e rebalancear
+            Registrar imprevisto
           </Button>
         </div>
       </CardContent>

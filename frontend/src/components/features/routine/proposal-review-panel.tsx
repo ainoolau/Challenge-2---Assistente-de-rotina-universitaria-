@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Check,
+  ChevronDown,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -70,6 +71,7 @@ export function ProposalReviewPanel({
   const unallocated = rebalance?.unallocated ?? planning?.unallocated ?? [];
   const reasons = rebalance?.reasons ?? [];
   const proposedBlocks = rebalance?.proposed_blocks ?? planning?.proposed_blocks ?? [];
+  const inputConflicts = proposal.input_conflicts ?? [];
 
   const isVersionConflict =
     actionError?.kind === "conflict" && classifyConflictError(actionError.message) === "version";
@@ -101,6 +103,39 @@ export function ProposalReviewPanel({
           <div className="break-words rounded-lg border bg-muted/60 px-3 py-2.5 text-sm text-foreground">
             {diffSummary}
           </div>
+        ) : null}
+
+        {inputConflicts.length > 0 ? (
+          <Alert variant="destructive">
+            <AlertTriangle aria-hidden />
+            <AlertTitle>
+              {inputConflicts.length === 1
+                ? "1 conflito entre compromissos fixos detectado"
+                : `${inputConflicts.length} conflitos entre compromissos fixos detectados`}
+            </AlertTitle>
+            <AlertDescription className="flex min-w-0 flex-col gap-2">
+              <p className="break-words">
+                Compromissos fixos sobrepostos foram preservados sem alteração automática.
+              </p>
+              <details className="group">
+                <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-xs font-medium underline underline-offset-4 select-none [&::-webkit-details-marker]:hidden">
+                  <ChevronDown
+                    aria-hidden
+                    className="size-3.5 transition-transform group-open:rotate-180"
+                  />
+                  Ver {inputConflicts.length}{" "}
+                  {inputConflicts.length === 1 ? "detalhe" : "detalhes"}
+                </summary>
+                <ul className="mt-2 list-disc space-y-1 pl-4 text-xs">
+                  {inputConflicts.map((msg, idx) => (
+                    <li key={idx} className="break-words">
+                      {msg}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            </AlertDescription>
+          </Alert>
         ) : null}
 
         {reasons.length > 0 ? (
@@ -209,15 +244,19 @@ export function ProposalReviewPanel({
             ) : null}
 
             {rebalance.diff.kept.length > 0 ? (
-              <div className="flex flex-col gap-2">
-                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  Blocos mantidos sem alteração
-                </p>
-                <ul className="flex flex-col gap-1.5">
+              <details className="group rounded-lg border bg-muted/30 px-3 py-2">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-muted-foreground hover:text-foreground select-none [&::-webkit-details-marker]:hidden">
+                  <span>Blocos preservados ({rebalance.diff.kept.length})</span>
+                  <ChevronDown
+                    aria-hidden
+                    className="size-3.5 shrink-0 transition-transform group-open:rotate-180"
+                  />
+                </summary>
+                <ul className="mt-2 flex flex-col gap-1.5">
                   {rebalance.diff.kept.map((block, idx) => (
                     <li
                       key={`${block.goal_id}-kept-${idx}`}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs text-foreground"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-background px-3 py-2 text-xs text-foreground"
                     >
                       <span className="font-medium">{block.title}</span>
                       <span className="font-mono text-muted-foreground tabular-nums">
@@ -227,42 +266,60 @@ export function ProposalReviewPanel({
                     </li>
                   ))}
                 </ul>
-              </div>
+              </details>
             ) : null}
           </div>
         ) : (
           <div className="flex flex-col gap-3">
             {weekKeys && weekKeys.length > 0 && onToggleExcludedDate ? (
-              <div className="flex flex-col gap-2 rounded-lg border bg-muted/40 p-3">
-                <p className="text-xs font-medium text-foreground">
-                  Escolha em quais dias deseja estudar (desmarque os dias que quiser evitar e clique em{" "}
-                  <strong>Gerar nova sugestão</strong>):
-                </p>
-                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Dias disponíveis para estudo">
-                  {weekKeys.map((dk) => {
-                    const header = formatDayHeader(dk);
-                    const excluded = excludedDates.includes(dk);
-                    return (
-                      <Button
-                        key={dk}
-                        type="button"
-                        size="sm"
-                        variant={excluded ? "outline" : "secondary"}
-                        aria-pressed={!excluded}
-                        disabled={busyAction !== null}
-                        onClick={() => onToggleExcludedDate(dk)}
-                        className={
-                          excluded
-                            ? "h-8 px-2.5 text-xs text-muted-foreground line-through opacity-75"
-                            : "h-8 px-2.5 text-xs font-medium"
-                        }
-                      >
-                        {header.weekdayShort} {header.dayMonth}
-                      </Button>
-                    );
-                  })}
+              <details className="group rounded-lg border bg-muted/30 px-3 py-2">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-muted-foreground hover:text-foreground select-none [&::-webkit-details-marker]:hidden">
+                  <span>
+                    Evitar dias específicos
+                    {excludedDates.length > 0
+                      ? ` (${excludedDates.length} ${excludedDates.length === 1 ? "dia evitado" : "dias evitados"})`
+                      : ""}
+                  </span>
+                  <ChevronDown
+                    aria-hidden
+                    className="size-3.5 shrink-0 transition-transform group-open:rotate-180"
+                  />
+                </summary>
+                <div className="mt-2.5 flex flex-col gap-2">
+                  <p className="text-xs text-muted-foreground">
+                    Desmarque os dias que quiser evitar e clique em{" "}
+                    <strong className="text-foreground">Gerar nova sugestão</strong>.
+                  </p>
+                  <div
+                    className="flex flex-wrap gap-1.5"
+                    role="group"
+                    aria-label="Dias disponíveis para estudo"
+                  >
+                    {weekKeys.map((dk) => {
+                      const header = formatDayHeader(dk);
+                      const excluded = excludedDates.includes(dk);
+                      return (
+                        <Button
+                          key={dk}
+                          type="button"
+                          size="sm"
+                          variant={excluded ? "outline" : "secondary"}
+                          aria-pressed={!excluded}
+                          disabled={busyAction !== null}
+                          onClick={() => onToggleExcludedDate(dk)}
+                          className={
+                            excluded
+                              ? "h-8 px-2.5 text-xs text-muted-foreground line-through opacity-75"
+                              : "h-8 px-2.5 text-xs font-medium"
+                          }
+                        >
+                          {header.weekdayShort} {header.dayMonth}
+                        </Button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              </details>
             ) : null}
 
             <div className="flex flex-col gap-2">
