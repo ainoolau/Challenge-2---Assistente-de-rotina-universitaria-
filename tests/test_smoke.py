@@ -132,8 +132,10 @@ def _install_fake_stack(
     *,
     include_httponly: bool = True,
     api_qdrant_ok: bool = True,
+    allow_delete_me: bool = True,
 ) -> None:
     """Substitui o transporte HTTP de `smoke_e2e` em memória preservando `CookieJar`."""
+    revoked = [False]
 
     class FakeHTTPHandler(urllib.request.BaseHandler):
         def http_open(self, req: urllib.request.Request) -> Any:
@@ -157,6 +159,7 @@ def _install_fake_stack(
                     },
                 )
             if method == "POST" and url.endswith("/sessions"):
+                revoked[0] = False
                 cookie = (
                     "vezo_session=fake-token; HttpOnly; Path=/; SameSite=lax"
                     if include_httponly
@@ -166,7 +169,18 @@ def _install_fake_stack(
                     url, 201, {"session_id": "sess-1"}, set_cookie=cookie
                 )
             if method == "GET" and url.endswith("/sessions/me"):
+                if revoked[0]:
+                    return _InMemoryHTTPResponse(url, 401, {"detail": "invalid"})
                 return _InMemoryHTTPResponse(url, 200, {"session_id": "sess-1"})
+            if method == "DELETE" and url.endswith("/sessions/me"):
+                if not allow_delete_me:
+                    return _InMemoryHTTPResponse(
+                        url, 405, {"detail": "Method Not Allowed"}
+                    )
+                revoked[0] = True
+                return _InMemoryHTTPResponse(
+                    url, 200, {"status": "revoked", "session_deleted": True}
+                )
             if method == "POST" and url.endswith("/schedule"):
                 if "T23:" in str(body.get("start", "")):
                     return _InMemoryHTTPResponse(url, 409, {"detail": "sono protegido"})
@@ -212,7 +226,7 @@ def _install_fake_stack(
 def test_smoke_e2e_checks_httponly_and_api_qdrant_connectivity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 1. Cenário saudável: HttpOnly presente e API conectada ao Qdrant -> PASS (0)
+    # 1. Cenário saudável: HttpOnly presente, Qdrant ok e DELETE /sessions/me ok -> PASS (0)
     _install_fake_stack(monkeypatch, include_httponly=True, api_qdrant_ok=True)
     assert (
         run_smoke(
@@ -232,6 +246,17 @@ def test_smoke_e2e_checks_httponly_and_api_qdrant_connectivity(
 
     # 3. Qdrant /readyz acessível externamente, mas API com QDRANT_URL incorreta -> FAIL (1)
     _install_fake_stack(monkeypatch, include_httponly=True, api_qdrant_ok=False)
+    assert (
+        run_smoke(
+            api_url="http://api.local:8000", qdrant_url="http://qdrant.local:6333"
+        )
+        == 1
+    )
+
+    # 4. Drift de deploy (DELETE /sessions/me retornando 405 Method Not Allowed) -> FAIL (1)
+    _install_fake_stack(
+        monkeypatch, include_httponly=True, api_qdrant_ok=True, allow_delete_me=False
+    )
     assert (
         run_smoke(
             api_url="http://api.local:8000", qdrant_url="http://qdrant.local:6333"
