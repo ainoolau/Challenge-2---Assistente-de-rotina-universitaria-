@@ -173,10 +173,10 @@ export function DashboardView() {
       <RoutinePanel />
       <aside
         aria-label="Assistente"
-        className="hidden min-w-0 border-l bg-card lg:block lg:px-6 lg:py-8"
+        className="hidden min-w-0 bg-card lg:block lg:border-l lg:border-border"
       >
-        <div className="sticky top-24">
-          <ChatPanel />
+        <div className="sticky top-16 flex h-[calc(100dvh-4rem)] flex-col overflow-hidden px-5 py-4">
+          <ChatPanel className="min-h-0 flex-1" />
         </div>
       </aside>
     </div>
