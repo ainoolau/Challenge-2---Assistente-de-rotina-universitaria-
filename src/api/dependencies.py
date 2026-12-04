@@ -111,7 +111,7 @@ class DefaultOrchestratorManager:
     def __init__(self, pacer: CallPacer | None = None) -> None:
         self._pacer = pacer or CallPacer()
 
-    def get_llm(self) -> GroqLLM:
+    def get_llm(self, *, max_tokens: int = 2048) -> GroqLLM:
         env_path = Path(".env")
         if not os.getenv("GROQ_API_KEY") and env_path.is_file():
             load_api_key(env_path)
@@ -123,7 +123,7 @@ class DefaultOrchestratorManager:
             )
 
         min_interval = max(0.0, float(os.getenv("VEZO_LLM_MIN_CALL_INTERVAL", "1.5")))
-        llm = GroqLLM(LLMConfig(min_call_interval=min_interval))
+        llm = GroqLLM(LLMConfig(max_tokens=max_tokens, min_call_interval=min_interval))
         if hasattr(llm, "set_pacer"):
             llm.set_pacer(self._pacer)
         return llm

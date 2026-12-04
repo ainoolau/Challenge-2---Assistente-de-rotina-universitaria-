@@ -43,6 +43,10 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-highlight: var(--highlight);
   --color-highlight-foreground: var(--highlight-foreground);
+  --color-brand-mark-bg: var(--brand-mark-bg);
+  --color-brand-mark-fg: var(--brand-mark-fg);
+  --color-brand-mark-dot: var(--brand-mark-dot);
+  --color-brand-mark-border: var(--brand-mark-border);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);

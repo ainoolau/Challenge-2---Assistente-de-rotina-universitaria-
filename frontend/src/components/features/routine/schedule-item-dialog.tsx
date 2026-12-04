@@ -27,6 +27,7 @@ import type {
   ScheduleMutationScope,
   ScheduleRuleCreate,
   SessionPreferences,
+  StudyGoal,
   WeekdayCode,
 } from "@/types/api";
 
@@ -69,11 +70,12 @@ interface ScheduleItemDialogProps {
   preferences: SessionPreferences;
   editingItem: ScheduleItemResponse | null;
   initialDraft: ScheduleItemDraft;
+  onAddGoal?: (goal: StudyGoal) => void;
   onSaved: (message: string) => void;
 }
 
 type PendingForceAction = "update" | "delete" | null;
-type CreateMode = "once" | "weekly";
+type CreateMode = "once" | "weekly" | "goal";
 
 const toApiTime = (hhmm: string) => (hhmm.length === 5 ? `${hhmm}:00` : hhmm.slice(0, 8));
 
@@ -83,6 +85,7 @@ export function ScheduleItemDialog({
   preferences,
   editingItem,
   initialDraft,
+  onAddGoal,
   onSaved,
 }: ScheduleItemDialogProps) {
   const instanceKey = editingItem
@@ -98,6 +101,7 @@ export function ScheduleItemDialog({
           preferences={preferences}
           editingItem={editingItem}
           initialDraft={initialDraft}
+          onAddGoal={onAddGoal}
           onSaved={onSaved}
         />
       ) : null}
@@ -110,6 +114,7 @@ function ScheduleItemDialogBody({
   preferences,
   editingItem,
   initialDraft,
+  onAddGoal,
   onSaved,
 }: Omit<ScheduleItemDialogProps, "open" | "onOpenChange"> & { onClose: () => void }) {
   const formId = useId();
@@ -167,6 +172,11 @@ function ScheduleItemDialogBody({
   const [hasFlexibleDays, setHasFlexibleDays] = useState(false);
   const [dayOverrides, setDayOverrides] = useState<CommitmentDayOverrides>({});
 
+  // Estado exclusivo do modo "Prova / Prazo" (meta de estudo com prazo para otimização)
+  const [goalDuration, setGoalDuration] = useState("120");
+  const [goalPriority, setGoalPriority] = useState("4");
+  const [goalDeadlineTime, setGoalDeadlineTime] = useState("21:00");
+
   const [submitting, setSubmitting] = useState(false);
   const [apiError, setApiError] = useState<ApiError | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -201,7 +211,22 @@ function ScheduleItemDialogBody({
   }
 
   function validateLocally(): string | null {
-    if (!label.trim()) return "Informe um título para o compromisso.";
+    if (!label.trim()) {
+      return createMode === "goal"
+        ? "Informe o nome da prova, entrega ou estudo."
+        : "Informe um título para o compromisso.";
+    }
+
+    if (!isEditing && createMode === "goal") {
+      const mins = Number(goalDuration);
+      if (!Number.isInteger(mins) || mins < 15 || mins > 10080) {
+        return "O tempo de estudo deve estar entre 15 e 10080 minutos.";
+      }
+      if (!dateKey || !goalDeadlineTime) {
+        return "Informe a data e a hora limite do prazo.";
+      }
+      return null;
+    }
 
     if (!isEditing && createMode === "weekly") {
       if (weekdays.length === 0) return "Selecione pelo menos um dia da semana.";
@@ -311,6 +336,29 @@ function ScheduleItemDialogBody({
       return;
     }
 
+    if (!isEditing && createMode === "goal" && onAddGoal) {
+      const trimmed = label.trim();
+      const mins = Number(goalDuration);
+      const prio = Number(goalPriority);
+      const slug = trimmed
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "")
+        .slice(0, 32);
+      const uniqueId = `${slug || "meta"}-${Date.now().toString(36).slice(-4)}`;
+      onAddGoal({
+        goal_id: uniqueId,
+        title: trimmed,
+        duration_minutes: mins,
+        deadline: buildZonedIso(dateKey, goalDeadlineTime, preferences.timezone),
+        priority: Math.min(5, Math.max(1, prio || 4)),
+      });
+      onClose();
+      return;
+    }
+
     setLocalError(null);
     setApiError(null);
     setSubmitting(true);
@@ -374,6 +422,29 @@ function ScheduleItemDialogBody({
 
   async function submitDelete(forceFixed: boolean) {
     if (!editingItem) return;
+    if (!isEditing && createMode === "goal" && onAddGoal) {
+      const trimmed = label.trim();
+      const mins = Number(goalDuration);
+      const prio = Number(goalPriority);
+      const slug = trimmed
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "")
+        .slice(0, 32);
+      const uniqueId = `${slug || "meta"}-${Date.now().toString(36).slice(-4)}`;
+      onAddGoal({
+        goal_id: uniqueId,
+        title: trimmed,
+        duration_minutes: mins,
+        deadline: buildZonedIso(dateKey, goalDeadlineTime, preferences.timezone),
+        priority: Math.min(5, Math.max(1, prio || 4)),
+      });
+      onClose();
+      return;
+    }
+
     setLocalError(null);
     setApiError(null);
     setSubmitting(true);
@@ -457,20 +528,32 @@ function ScheduleItemDialogBody({
       </DialogHeader>
 
       <form id={formId} onSubmit={handleFormSubmit} className="flex flex-col gap-4" noValidate>
-        {/* Seletor de modo no cadastro: Data única | Toda semana */}
+        {/* Seletor de modo no cadastro: Data única | Toda semana | Prova / Prazo */}
         {!isEditing ? (
           <div
             role="radiogroup"
-            aria-label="Frequência do compromisso"
-            className="grid grid-cols-2 gap-1 rounded-lg border bg-muted/40 p-1"
+            aria-label="Tipo de cadastro"
+            className={cn(
+              "grid gap-1 rounded-lg border bg-muted/40 p-1",
+              onAddGoal ? "grid-cols-3" : "grid-cols-2",
+            )}
           >
             {(
-              [
-                { value: "once", label: "Data única" },
-                { value: "weekly", label: "Toda semana" },
-              ] as const
+              onAddGoal
+                ? ([
+                    { value: "once", label: "Data única" },
+                    { value: "weekly", label: "Toda semana" },
+                    { value: "goal", label: "Prova / Prazo" },
+                  ] as const)
+                : ([
+                    { value: "once", label: "Data única" },
+                    { value: "weekly", label: "Toda semana" },
+                  ] as const)
             ).map((option) => {
               const active = createMode === option.value;
+              const modeOptions: readonly CreateMode[] = onAddGoal
+                ? ["once", "weekly", "goal"]
+                : ["once", "weekly"];
               return (
                 <button
                   key={option.value}
@@ -482,13 +565,13 @@ function ScheduleItemDialogBody({
                     setLocalError(null);
                   }}
                   onKeyDown={(event) =>
-                    handleRadioGroupKeyDown(event, ["once", "weekly"] as const, createMode, (v) => {
+                    handleRadioGroupKeyDown(event, modeOptions, createMode, (v) => {
                       setCreateMode(v);
                       setLocalError(null);
                     })
                   }
                   className={cn(
-                    "min-h-11 rounded-md px-3 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+                    "min-h-11 rounded-md px-2 text-xs font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:px-3 sm:text-sm",
                     active
                       ? "bg-card text-foreground shadow-xs"
                       : "text-muted-foreground hover:text-foreground",
@@ -564,7 +647,9 @@ function ScheduleItemDialogBody({
         ) : null}
 
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor={`${formId}-label`}>Título</Label>
+          <Label htmlFor={`${formId}-label`}>
+            {!isEditing && createMode === "goal" ? "Prova, entrega ou meta de estudo" : "Título"}
+          </Label>
           <Input
             id={`${formId}-label`}
             name="label"
@@ -572,9 +657,11 @@ function ScheduleItemDialogBody({
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             placeholder={
-              !isEditing && createMode === "weekly"
-                ? "Ex.: Aula de Econometria ou Residência…"
-                : "Ex.: Aula de Econometria I…"
+              !isEditing && createMode === "goal"
+                ? "Ex.: Prova P2 de Cálculo, Entrega do Projeto ou Revisão…"
+                : !isEditing && createMode === "weekly"
+                  ? "Ex.: Aula de Econometria ou Residência…"
+                  : "Ex.: Prova de Circuitos, Aula extra ou Reunião…"
             }
             maxLength={200}
             aria-invalid={Boolean(fieldError("label") || (localError && !label.trim()))}
@@ -592,6 +679,72 @@ function ScheduleItemDialogBody({
           ) : null}
         </div>
 
+        {!isEditing && createMode === "goal" ? (
+          <div className="flex flex-col gap-3.5">
+            <p className="rounded-lg border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+              Cadastra a data limite e o tempo de preparo para o Vezo distribuir blocos de estudo nos
+              seus espaços livres ao clicar em <strong>Otimizar semana</strong>. Se quiser marcar o
+              horário exato da prova no calendário, use <strong>Data única</strong>.
+            </p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="flex min-w-0 flex-col gap-1.5">
+                <Label htmlFor={`${formId}-goal-dur`}>Tempo de preparo (min)</Label>
+                <Input
+                  id={`${formId}-goal-dur`}
+                  name="goal_duration"
+                  type="number"
+                  inputMode="numeric"
+                  min={15}
+                  max={10080}
+                  step={15}
+                  value={goalDuration}
+                  onChange={(e) => setGoalDuration(e.target.value)}
+                  className="font-mono tabular-nums"
+                />
+              </div>
+              <div className="flex min-w-0 flex-col gap-1.5">
+                <Label htmlFor={`${formId}-goal-prio`}>Prioridade</Label>
+                <select
+                  id={`${formId}-goal-prio`}
+                  name="goal_priority"
+                  value={goalPriority}
+                  onChange={(e) => setGoalPriority(e.target.value)}
+                  className="h-11 w-full min-w-0 rounded-lg border border-input bg-card px-3 text-base text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+                >
+                  <option value="5">5 — Crítica</option>
+                  <option value="4">4 — Alta</option>
+                  <option value="3">3 — Média</option>
+                  <option value="2">2 — Normal</option>
+                  <option value="1">1 — Baixa</option>
+                </select>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="flex min-w-0 flex-col gap-1.5">
+                <Label htmlFor={`${formId}-date`}>Data da prova / prazo</Label>
+                <Input
+                  id={`${formId}-date`}
+                  name="date"
+                  type="date"
+                  value={dateKey}
+                  onChange={(e) => setDateKey(e.target.value)}
+                  className="font-mono tabular-nums"
+                  required
+                />
+              </div>
+              <div className="flex min-w-0 flex-col gap-1.5">
+                <Label htmlFor={`${formId}-goal-time`}>Hora limite</Label>
+                <TimePickerField
+                  id={`${formId}-goal-time`}
+                  label="Hora limite"
+                  value={goalDeadlineTime}
+                  onChange={setGoalDeadlineTime}
+                />
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="flex min-w-0 flex-col gap-1.5">
             <Label htmlFor={`${formId}-kind`}>Categoria</Label>
@@ -801,6 +954,8 @@ function ScheduleItemDialogBody({
             mesmo horário sem marcar conflito.
           </span>
         </label>
+          </>
+        )}
 
         {localError ? (
           <Alert variant="destructive">
@@ -937,9 +1092,11 @@ function ScheduleItemDialogBody({
                 ? isRecurringItem && recurringScope === "series"
                   ? "Salvar na série"
                   : "Salvar alterações"
-                : createMode === "weekly"
-                  ? "Adicionar série semanal"
-                  : "Adicionar compromisso"}
+                : createMode === "goal"
+                  ? "Salvar prova / prazo"
+                  : createMode === "weekly"
+                    ? "Adicionar série semanal"
+                    : "Adicionar compromisso"}
           </Button>
         </div>
       </DialogFooter>

@@ -410,10 +410,10 @@ export const api = {
         `/schedule/imports/${enc(proposalId)}/reject`,
         { method: "POST" },
       ),
-    extractFromMessage: (message: string) =>
+    extractFromMessage: (message: string, filename?: string) =>
       apiRequest<ScheduleImportProposalResponse>("/schedule/imports/from-message", {
         method: "POST",
-        body: { message },
+        body: filename ? { message, filename } : { message },
       }),
     /** Exporta a agenda em iCalendar (.ics) para Google Agenda, Apple ou Outlook. */
     exportIcs: (options: ScheduleExportQuery = {}, signal?: AbortSignal) =>
@@ -438,10 +438,12 @@ export const api = {
         body: form,
       });
     },
-    extractSchedule: (filename: string) =>
+    extractSchedule: (filename: string, userInstruction?: string) =>
       apiRequest<ScheduleImportProposalResponse>("/documents/extract-schedule", {
         method: "POST",
-        body: { filename },
+        body: userInstruction?.trim()
+          ? { filename, user_instruction: userInstruction.trim() }
+          : { filename },
       }),
     remove: (filename: string) =>
       apiRequest<DocumentDeleteResponse>(`/documents/${enc(filename)}`, {

@@ -31,6 +31,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { api, isApiError } from "@/lib/api";
 import {
   ACCEPTED_EXTENSIONS,
@@ -123,7 +125,9 @@ export interface ChatDocumentsController {
   startRecording: () => Promise<void>;
   stopAndSaveRecording: () => void;
   cancelRecording: () => void;
-  extractSchedule: (filename: string) => Promise<boolean>;
+  extractSchedule: (filename: string, userInstruction?: string) => Promise<boolean>;
+  extractInstruction: string;
+  setExtractInstruction: (value: string) => void;
   removeDocument: (filename: string) => Promise<void>;
   openManager: () => void;
   dismissNotice: () => void;
@@ -139,6 +143,7 @@ export function useChatDocuments({
   const [uploading, setUploading] = useState(false);
   const [uploadLabel, setUploadLabel] = useState("Processando arquivo…");
   const [extractingFile, setExtractingFile] = useState<string | null>(null);
+  const [extractInstruction, setExtractInstruction] = useState("");
   const [removingFile, setRemovingFile] = useState<string | null>(null);
   const [filesSheetOpen, setFilesSheetOpen] = useState(false);
   const [importProposal, setImportProposal] =
@@ -432,13 +437,17 @@ export function useChatDocuments({
   }, [stopTracks]);
 
   const extractSchedule = useCallback(
-    async (filename: string): Promise<boolean> => {
+    async (filename: string, userInstruction?: string): Promise<boolean> => {
       if (busy || extractingFile) return false;
       setExtractingFile(filename);
       setNotice(null);
       setImportProposal(null);
       try {
-        const proposal = await api.documents.extractSchedule(filename);
+        const effectiveInstruction = (userInstruction ?? extractInstruction).trim();
+        const proposal = await api.documents.extractSchedule(
+          filename,
+          effectiveInstruction || undefined,
+        );
         setFilesSheetOpen(false);
         setImportProposal(proposal);
         return true;
@@ -461,7 +470,7 @@ export function useChatDocuments({
         setExtractingFile(null);
       }
     },
-    [busy, extractingFile, onSessionExpired],
+    [busy, extractInstruction, extractingFile, onSessionExpired],
   );
 
   const removeDocument = useCallback(
@@ -535,6 +544,8 @@ export function useChatDocuments({
     stopAndSaveRecording,
     cancelRecording,
     extractSchedule,
+    extractInstruction,
+    setExtractInstruction,
     removeDocument,
     openManager,
     dismissNotice,
@@ -699,7 +710,28 @@ export function ChatDocuments({
                 ou áudio para consultar no chat ou extrair compromissos para a agenda.
               </div>
             ) : (
-              <ul className="space-y-2" aria-label="Lista de arquivos enviados">
+              <div className="space-y-3">
+                <div className="space-y-1.5 rounded-lg border bg-muted/30 p-3">
+                  <Label
+                    htmlFor={`${controller.fileInputId}-extract-hint`}
+                    className="text-xs font-medium"
+                  >
+                    Filtro / instrução para extração (opcional)
+                  </Label>
+                  <Input
+                    id={`${controller.fileInputId}-extract-hint`}
+                    value={controller.extractInstruction}
+                    onChange={(e) => controller.setExtractInstruction(e.target.value)}
+                    maxLength={600}
+                    placeholder="Ex.: Eu sou a Maria; manhã 07h–13h, tarde 13h–19h…"
+                    className="h-10 text-sm"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Útil para escalas com vários nomes ou para informar o horário de cada turno
+                    antes de clicar em <strong>Extrair para agenda</strong>.
+                  </p>
+                </div>
+                <ul className="space-y-2" aria-label="Lista de arquivos enviados">
                 {documents.map((doc) => {
                   const Icon = docIcon(doc.filename);
                   const isExtracting = controller.extractingFile === doc.filename;
@@ -760,6 +792,7 @@ export function ChatDocuments({
                   );
                 })}
               </ul>
+              </div>
             )}
           </div>
         </DialogContent>

@@ -134,7 +134,7 @@ export function GoalsPanel({
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <Target aria-hidden className="size-4 shrink-0 text-primary" />
-            <CardTitle className="text-base">O que você precisa encaixar na semana?</CardTitle>
+            <CardTitle className="text-base">Metas de estudo &amp; Otimização</CardTitle>
           </div>
           <Button
             type="button"
@@ -143,11 +143,12 @@ export function GoalsPanel({
             onClick={() => setShowForm((prev) => !prev)}
           >
             <Plus aria-hidden />
-            {showForm ? "Fechar formulário" : "Nova demanda"}
+            {showForm ? "Fechar formulário" : "Nova meta"}
           </Button>
         </div>
         <CardDescription>
-          Cadastre provas, entregas e estudos com prazo para o Vezo encaixar nos espaços livres.
+          Prazos e estudos que o Vezo distribui automaticamente nos seus espaços livres. Para marcar
+          uma prova em horário fixo, use <strong>Novo compromisso</strong> no topo.
         </CardDescription>
       </CardHeader>
 

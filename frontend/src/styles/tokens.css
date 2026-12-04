@@ -102,6 +102,12 @@
   --accent: #F4EAF5;                  /* Tint suave do Roxo Vibrante */
   --accent-foreground: #4A154B;       /* Contraste 11.90:1 (AAA) */
 
+  /* Marca Vezo (mantém identidade oficial Roxo + V branco + ponto Limão nos dois temas) */
+  --brand-mark-bg: #4A154B;
+  --brand-mark-fg: #FFFFFF;
+  --brand-mark-dot: #C4E834;
+  --brand-mark-border: transparent;
+
   /* 10% Destaque energético — Limão Siciliano com texto ameixa escuro (9.96:1 AAA) */
   --highlight: #C4E834;
   --highlight-foreground: #4A154B;
@@ -205,6 +211,12 @@
 
   --highlight: #C4E834;
   --highlight-foreground: #160D17;
+
+  /* Marca Vezo no modo escuro: preserva Roxo oficial + V branco + ponto Limão com contorno sutil */
+  --brand-mark-bg: #4A154B;
+  --brand-mark-fg: #FFFFFF;
+  --brand-mark-dot: #C4E834;
+  --brand-mark-border: #78337A;
 
   --border: #3E2A42;
   --input: #7A6380;
