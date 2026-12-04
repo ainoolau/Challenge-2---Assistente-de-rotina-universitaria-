@@ -5,6 +5,7 @@ import os
 import re
 import unicodedata
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -195,11 +196,213 @@ def _ocr_passa_gate(
     )
 
 
+def _agrupar_indices_contiguos(indices: np.ndarray, tolerancia: int = 3) -> list[int]:
+    """Agrupa coordenadas adjacentes de uma mesma linha de borda e retorna o centro."""
+    if len(indices) == 0:
+        return []
+    grupos: list[list[int]] = [[int(indices[0])]]
+    for raw in indices[1:]:
+        val = int(raw)
+        if val - grupos[-1][-1] <= tolerancia:
+            grupos[-1].append(val)
+        else:
+            grupos.append([val])
+    return [int(round(sum(g) / len(g))) for g in grupos]
+
+
+def _normalizar_celula_ocr(celula_cinza: Image.Image) -> Image.Image | None:
+    """Prepara uma célula recortada (inclusive com fundo colorido/sombreado) para OCR."""
+    arr = np.asarray(celula_cinza, dtype=np.float32)
+    if arr.size == 0 or arr.shape[0] < 6 or arr.shape[1] < 6:
+        return None
+
+    # Fundo estimado pelo percentil 80 (funciona em fundos brancos, cinzas ou lilás).
+    bg = float(np.percentile(arr, 80))
+    dark_mask = arr < (bg - 28.0)
+    dark_ratio = float(np.mean(dark_mask))
+    if dark_ratio < 0.0025:
+        return None
+
+    # Estica o contraste levando o fundo para branco (255) e o texto para preto (0).
+    low = float(np.percentile(arr, 2))
+    high = max(bg, low + 20.0)
+    norm = np.clip((arr - low) * (255.0 / (high - low)), 0.0, 255.0).astype(np.uint8)
+    img = Image.fromarray(norm, mode="L")
+
+    # Upscale de células pequenas para melhorar reconhecimento de fontes finas/maiúsculas.
+    w, h = img.size
+    if h < 90 or w < 120:
+        scale = min(3, max(2, int(round(90 / max(1, h)))))
+        img = img.resize((w * scale, h * scale), Image.Resampling.LANCZOS)
+
+    # Borda branca generosa evita cortes do Tesseract em caracteres próximos às arestas.
+    return ImageOps.expand(img, border=12, fill=255)
+
+
+def _extrair_tabelas_grade_imagem(imagem_cinza: Image.Image) -> str | None:
+    """Detecta grades/tabelas retangulares com bordas e executa OCR célula a célula.
+
+    Reconstrói a estrutura em Markdown tabular (`| col1 | col2 | ... |`) preservando
+    exatamente o vínculo entre cabeçalhos (dias/datas), linhas (turnos/horários) e
+    conteúdo das células. Retorna `None` se a imagem não for uma grade tabular clara.
+    """
+    arr = np.asarray(imagem_cinza, dtype=np.uint8)
+    altura, largura = arr.shape
+    if altura < 60 or largura < 120:
+        return None
+
+    # Pixels de linhas de borda são significativamente mais escuros que o fundo.
+    escuros = arr < 145
+    h_ratio = escuros.mean(axis=1)
+    y_linhas = _agrupar_indices_contiguos(np.where(h_ratio >= 0.45)[0], tolerancia=4)
+    if len(y_linhas) < 3:
+        return None
+
+    # Agrupa linhas horizontais em sub-tabelas (ex.: 5 semanas empilhadas separadas por espaço branco).
+    blocos_y: list[list[int]] = [[y_linhas[0]]]
+    for y_prev, y_curr in zip(y_linhas, y_linhas[1:], strict=False):
+        if y_curr - y_prev < 10:
+            continue
+        faixa = escuros[y_prev + 2 : max(y_prev + 3, y_curr - 2), :]
+        if faixa.size == 0:
+            continue
+        v_conectores = faixa.mean(axis=0) >= 0.72
+        x_conectores = _agrupar_indices_contiguos(
+            np.where(v_conectores)[0], tolerancia=4
+        )
+        # Se há >= 2 divisórias verticais ligando y_prev a y_curr, pertencem à mesma tabela.
+        if len(x_conectores) >= 2:
+            blocos_y[-1].append(y_curr)
+        else:
+            blocos_y.append([y_curr])
+
+    tabelas_validas: list[tuple[list[int], list[int]]] = []
+    total_celulas = 0
+    for ys in blocos_y:
+        if len(ys) < 3:
+            continue
+        y0, y1 = ys[0], ys[-1]
+        if y1 - y0 < 30:
+            continue
+        regiao = escuros[y0 : y1 + 1, :]
+        v_ratio = regiao.mean(axis=0)
+        xs = _agrupar_indices_contiguos(np.where(v_ratio >= 0.60)[0], tolerancia=4)
+        # Filtra colunas muito estreitas (artefatos de borda dupla).
+        xs_filtrados: list[int] = []
+        for x in xs:
+            if not xs_filtrados or x - xs_filtrados[-1] >= 18:
+                xs_filtrados.append(x)
+        n_linhas = len(ys) - 1
+        n_cols = len(xs_filtrados) - 1
+        if n_linhas >= 2 and n_cols >= 3:
+            total_celulas += n_linhas * n_cols
+            tabelas_validas.append((ys, xs_filtrados))
+
+    if not tabelas_validas or total_celulas > 260:
+        return None
+
+    def _ocr_celula(prep: Image.Image) -> str:
+        bruto = pytesseract.image_to_string(prep, lang="por", config="--psm 6").strip()
+        if not bruto:
+            bruto = pytesseract.image_to_string(
+                prep, lang="por", config="--psm 7"
+            ).strip()
+        partes = [
+            " ".join(linha.split()).replace("|", "/")
+            for linha in bruto.splitlines()
+            if linha.strip()
+        ]
+        return " / ".join(partes)
+
+    # Prepara todos os recortes antes de executar OCR em paralelo.
+    celulas_preparadas: list[tuple[int, int, int, Image.Image]] = []
+    estruturas: list[list[list[str]]] = []
+    for t_idx, (ys, xs) in enumerate(tabelas_validas):
+        grid: list[list[str]] = []
+        for r in range(len(ys) - 1):
+            y0, y1 = ys[r], ys[r + 1]
+            if y1 - y0 < 10:
+                continue
+            r_idx = len(grid)
+            linha_vazia = [""] * (len(xs) - 1)
+            grid.append(linha_vazia)
+            for c in range(len(xs) - 1):
+                x0, x1 = xs[c], xs[c + 1]
+                pad_x = min(4, max(2, (x1 - x0) // 20))
+                pad_y = min(4, max(2, (y1 - y0) // 20))
+                crop = imagem_cinza.crop(
+                    (x0 + pad_x, y0 + pad_y, x1 - pad_x, y1 - pad_y)
+                )
+                prep = _normalizar_celula_ocr(crop)
+                if prep is not None:
+                    celulas_preparadas.append((t_idx, r_idx, c, prep))
+        estruturas.append(grid)
+
+    if not celulas_preparadas:
+        return None
+
+    max_workers = max(1, min(4, (os.cpu_count() or 2)))
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        textos_ocr = list(
+            pool.map(_ocr_celula, [item[3] for item in celulas_preparadas])
+        )
+
+    tokens_validos = 0
+    for (t_idx, r_idx, c_idx, _), valor in zip(
+        celulas_preparadas, textos_ocr, strict=False
+    ):
+        estruturas[t_idx][r_idx][c_idx] = valor
+        if _VALID_OCR_TOKEN_RE.search(valor):
+            tokens_validos += 1
+
+    blocos_estruturados: list[str] = []
+    for t_idx, grid in enumerate(estruturas):
+        linhas_nao_vazias = [linha for linha in grid if any(linha)]
+        if len(linhas_nao_vazias) < 2:
+            continue
+        headers = linhas_nao_vazias[0]
+        corpo = linhas_nao_vazias[1:]
+        titulo_bloco = headers[0].strip() if headers else ""
+        cabecalho_bloco = (
+            f"[Grade {t_idx + 1} — {titulo_bloco}]"
+            if titulo_bloco
+            else f"[Grade {t_idx + 1}]"
+        )
+        itens_bloco: list[str] = [cabecalho_bloco]
+        n_cols = len(headers)
+        for c in range(1, n_cols):
+            col_hdr = headers[c].strip()
+            for linha in corpo:
+                val = linha[c].strip() if c < len(linha) else ""
+                if not val:
+                    continue
+                row_lbl = linha[0].strip() if linha else ""
+                if col_hdr and row_lbl:
+                    itens_bloco.append(f"- {col_hdr} | {row_lbl}: {val}")
+                elif col_hdr:
+                    itens_bloco.append(f"- {col_hdr}: {val}")
+                elif row_lbl:
+                    itens_bloco.append(f"- {row_lbl}: {val}")
+                else:
+                    itens_bloco.append(f"- {val}")
+        if len(itens_bloco) >= 2:
+            blocos_estruturados.append("\n".join(itens_bloco))
+
+    if not blocos_estruturados or tokens_validos < 6:
+        return None
+    resultado = "\n\n".join(blocos_estruturados).strip()
+    no_spaces = "".join(resultado.split())
+    alnum_chars = sum(1 for ch in no_spaces if ch.isalnum())
+    if alnum_chars < 20:
+        return None
+    return resultado
+
+
 def extrair_texto_imagem(caminho_imagem: str) -> str:
     """
     Extrai o texto de uma imagem usando Tesseract OCR em português,
-    com proteção anti-OOM e gate determinístico de legibilidade (rejeita
-    fotos aleatórias sem texto real).
+    com detecção de grades/tabelas, proteção anti-OOM e gate determinístico
+    de legibilidade (rejeita fotos aleatórias sem texto real).
     """
     caminho = Path(caminho_imagem)
 
@@ -219,7 +422,7 @@ def extrair_texto_imagem(caminho_imagem: str) -> str:
                     "A imagem tem resolução muito alta (máximo 16 MP ou 4500 px de lado). "
                     "Envie um print ou uma foto redimensionada."
                 )
-            cinza = imagem.convert("L")
+            cinza_original = imagem.convert("L")
     except Image.DecompressionBombError as exc:
         raise ExtractionValidationError(
             "A imagem tem resolução acima do limite permitido (16 MP)."
@@ -229,6 +432,16 @@ def extrair_texto_imagem(caminho_imagem: str) -> str:
             "Arquivo de imagem inválido ou corrompido. Envie PNG ou JPG."
         ) from exc
 
+    # Prioriza OCR célula-a-célula quando a imagem é uma grade/escala tabular clara.
+    texto_tabular = _extrair_tabelas_grade_imagem(cinza_original)
+    if texto_tabular is not None:
+        if len(texto_tabular) > MAX_CHARS_BY_EXT[".png"]:
+            raise ExtractionValidationError(
+                "O texto extraído da imagem excede o limite permitido por arquivo."
+            )
+        return texto_tabular
+
+    cinza = cinza_original
     maior_lado = max(largura, altura)
     if maior_lado < 1400:
         escala = min(3, max(1, MAX_IMAGE_UPSCALED_SIDE // maior_lado))
@@ -450,9 +663,13 @@ def extrair_paginas_pdf(caminho_pdf: str) -> list[tuple[str, str]]:
                     matrix=pymupdf.Matrix(scale, scale), alpha=False
                 )
                 imagem = Image.open(BytesIO(pixmap.tobytes("png")))
-                texto = pytesseract.image_to_string(
-                    imagem, lang="por", config="--psm 6"
-                ).strip()
+                texto_tabular = _extrair_tabelas_grade_imagem(imagem.convert("L"))
+                if texto_tabular is not None:
+                    texto = texto_tabular
+                else:
+                    texto = pytesseract.image_to_string(
+                        imagem, lang="por", config="--psm 6"
+                    ).strip()
 
             if texto:
                 total_chars += len(texto)

@@ -423,10 +423,12 @@ ScheduleImportAction = Literal["add", "update", "remove"]
 
 class ScheduleImportExtractRequest(Contract):
     filename: str = Field(min_length=1, max_length=255)
+    user_instruction: str | None = Field(default=None, max_length=600)
 
 
 class ScheduleImportFromMessageRequest(Contract):
     message: str = Field(min_length=5, max_length=2000)
+    filename: str | None = Field(default=None, max_length=255)
 
 
 class ScheduleImportOperationResponse(Contract):

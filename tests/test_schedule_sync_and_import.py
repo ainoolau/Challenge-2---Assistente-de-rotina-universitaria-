@@ -887,3 +887,255 @@ def test_default_orchestrator_manager_uses_fast_interactive_pacing(monkeypatch) 
 
     monkeypatch.setenv("VEZO_LLM_MIN_CALL_INTERVAL", "3.0")
     assert mgr.get_llm().config.min_call_interval == 3.0
+
+
+def test_extract_schedule_propagates_user_instruction_and_31_day_calendar(
+    tmp_path: Path,
+) -> None:
+    """POST /documents/extract-schedule encaminha user_instruction e calendário de 31 dias."""
+    fake_llm = _FakeImportLLM(
+        RawDocumentScheduleExtraction(
+            summary="Escala mensal filtrada para a residente fictícia.",
+            operations=[
+                RawExtractedOperation(
+                    action="add",
+                    reason="Turno manhã estimado (08:00-12:00) filtrado por user_instruction.",
+                    label="Plantão Pediatria (Manhã)",
+                    start_iso="2026-12-07T08:00:00-03:00",
+                    end_iso="2026-12-07T12:00:00-03:00",
+                    kind="work",
+                    fixed=True,
+                    modality="presencial",
+                )
+            ],
+        )
+    )
+    app = create_app(
+        db_path=tmp_path / "vezo.db",
+        now_provider=lambda: datetime(2026, 12, 4, 10, 0, tzinfo=BRT),
+        import_llm_provider=lambda: fake_llm,
+        document_reader=lambda _sid, _fn: (
+            "| SP | SEG 07 | TER 08 |\n| --- | --- | --- |\n"
+            "| MANHÃ | ANA / CARLA | CARLA |"
+        ),
+    )
+    with TestClient(app) as client:
+        _create_session(client, sleep_start="23:00:00", sleep_end="06:00:00")
+        resp = client.post(
+            "/documents/extract-schedule",
+            json={
+                "filename": "escala_ficticia.jpeg",
+                "user_instruction": "Eu sou a Ana; manhã 08h-12h",
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["status"] == "pending"
+        assert len(data["operations"]) == 1
+        assert len(fake_llm.calls) == 1
+        sent_payload = fake_llm.calls[0]["payload"]
+        assert sent_payload["user_instruction"] == "Eu sou a Ana; manhã 08h-12h"
+        assert len(sent_payload["next_31_days"]) == 31
+        assert "07" in sent_payload["dates_by_day_of_month"]
+        assert any(
+            "2026-12-07" in entry
+            for entry in sent_payload["dates_by_day_of_month"]["07"]
+        )
+
+
+def test_extract_from_message_loads_private_document_when_referenced(
+    tmp_path: Path,
+) -> None:
+    """POST /schedule/imports/from-message usa documento privado quando referenciado."""
+    fake_llm = _FakeImportLLM(
+        RawDocumentScheduleExtraction(
+            summary="Provas e aulas do plano de ensino extraídas.",
+            operations=[
+                RawExtractedOperation(
+                    action="add",
+                    reason="Prova substitutiva herdando horário de aula (10:00-11:50).",
+                    label="Prova Substitutiva — Circuitos",
+                    start_iso="2026-12-08T10:00:00-03:00",
+                    end_iso="2026-12-08T11:50:00-03:00",
+                    kind="class",
+                    fixed=True,
+                    modality="presencial",
+                )
+            ],
+        )
+    )
+    app = create_app(
+        db_path=tmp_path / "vezo.db",
+        now_provider=lambda: datetime(2026, 12, 4, 10, 0, tzinfo=BRT),
+        import_llm_provider=lambda: fake_llm,
+        document_reader=lambda _sid, fn: (
+            "Disciplina: Circuitos. Terça e Quinta 10h às 11h50. Prova Substitutiva: 08/12/2026."
+            if fn == "plano_ficticio.pdf"
+            else ""
+        ),
+    )
+    with TestClient(app) as client:
+        _create_session(client, sleep_start="23:00:00", sleep_end="06:00:00")
+        resp = client.post(
+            "/schedule/imports/from-message",
+            json={
+                "message": "Extraia as aulas e provas do plano de ensino",
+                "filename": "plano_ficticio.pdf",
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["status"] == "pending"
+        assert data["filename"] == "plano_ficticio.pdf"
+        assert len(data["operations"]) == 1
+        sent_payload = fake_llm.calls[0]["payload"]
+        assert "Circuitos" in sent_payload["document_text"]
+        assert (
+            sent_payload["user_instruction"]
+            == "Extraia as aulas e provas do plano de ensino"
+        )
+
+
+def test_grid_prefilter_keeps_only_requested_person_turns() -> None:
+    """Pré-filtro determinístico remove dias/turnos de outras pessoas na escala."""
+    from src.api.document_import import _filter_structured_grid_by_instruction
+
+    grid_text = "\n".join(
+        [
+            "[Grade 1 — SP]",
+            "- SEG 07 | MANHÃ: SARA / ANA",
+            "- SEG 07 | TARDE: SARA / R1",
+            "- TER 08 | MANHÃ: SARA / CARLA",
+            "- TER 08 | TARDE: CARLA / ANA",
+            "- QUA 09 | MANHÃ: ANA / JULIA",
+        ]
+    )
+    filtered = _filter_structured_grid_by_instruction(
+        grid_text, "Eu sou a Ana, coloque minha escala na agenda"
+    )
+    assert "SEG 07 | MANHÃ: SARA / ANA" in filtered
+    assert "TER 08 | TARDE: CARLA / ANA" in filtered
+    assert "QUA 09 | MANHÃ: ANA / JULIA" in filtered
+    assert "SEG 07 | TARDE: SARA / R1" not in filtered
+    assert "TER 08 | MANHÃ: SARA / CARLA" not in filtered
+
+
+def test_document_compactor_drops_visual_calendar_noise_and_keeps_exams() -> None:
+    """Compactação preserva cabeçalho, horários e provas de planos de ensino extensos."""
+    from src.api.document_import import _compact_document_for_schedule_import
+
+    long_noise = "\n".join(
+        [f"Bibliografia item {i}: Texto genérico sem datas." for i in range(120)]
+    )
+    raw = (
+        "Disciplina: ENE9999 - Disciplina Exemplo.\n"
+        "Local e Horário: Terça-Feira e Quinta-Feira das 10h às 11h50min.\n"
+        f"{long_noise}\n"
+        "Prova Substitutiva: 08/12/2026\n"
+        "D S T Q Q S S\n"
+        "1 2 3 4 5 6 7\n"
+    )
+    compacted = _compact_document_for_schedule_import(raw, None)
+    assert "Terça-Feira e Quinta-Feira das 10h às 11h50min" in compacted
+    assert "Prova Substitutiva: 08/12/2026" in compacted
+    assert "D S T Q Q S S" not in compacted
+    assert len(compacted) < len(raw)
+
+
+def test_structured_grid_extractor_filters_person_deterministically_without_llm() -> (
+    None
+):
+    """Escala tabular estruturada extrai turnos exatos da pessoa com 0 chamadas ao LLM."""
+    from src.api.document_import import extract_schedule_from_document_text
+
+    class _FailIfCalledLLM:
+        calls: list[dict[str, Any]] = []
+
+        def complete(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("Não deveria chamar LLM para grade estruturada")
+
+    tz = ZoneInfo("America/Sao_Paulo")
+    prefs = SessionPreferences(
+        timezone="America/Sao_Paulo",
+        sleep_start=time(23, 0),
+        sleep_end=time(6, 0),
+    )
+    now = datetime(2026, 12, 4, 10, 0, tzinfo=tz)
+    grid_text = "\n".join(
+        [
+            "[Grade 1 — SP]",
+            "- SEX 04 | MANHÃ: SARA / ANA",
+            "- SEX 04 | TARDE: SARA",
+            "- SEG 07 | MANHÃ: SARA / ANA",
+            "- SEG 07 | TARDE: SARA / R1",
+            "- TER 08 | MANHÃ: SARA / CARLA",
+            "- TER 08 | TARDE: CARLA / ANA",
+            "- QUA 09 | MANHÃ: ANA / JULIA",
+            "- QUA 09 | TARDE: ANA / JULIA",
+        ]
+    )
+
+    summary, ops, warnings = extract_schedule_from_document_text(
+        _FailIfCalledLLM(),  # type: ignore[arg-type]
+        filename="escala_ficticia.jpeg",
+        document_text=grid_text,
+        existing_items=[],
+        preferences=prefs,
+        now=now,
+        user_instruction="Eu sou a Ana; manhã 07h-13h, tarde 13h-19h",
+    )
+    assert warnings == []
+    assert "Ana" in summary
+    extracted = [
+        (
+            op.item.start.strftime("%Y-%m-%d %H:%M"),
+            op.item.end.strftime("%H:%M"),
+        )
+        for op in ops
+        if op.item is not None
+    ]
+    assert extracted == [
+        ("2026-12-04 07:00", "13:00"),
+        ("2026-12-07 07:00", "13:00"),
+        ("2026-12-08 13:00", "19:00"),
+        ("2026-12-09 07:00", "13:00"),
+        ("2026-12-09 13:00", "19:00"),
+    ]
+
+
+def test_structured_grid_extractor_prompts_for_name_when_multi_person_without_filter() -> (
+    None
+):
+    """Escala multi-pessoa sem filtro orienta o usuário a informar seu nome."""
+    from src.api.document_import import extract_schedule_from_document_text
+
+    class _FailIfCalledLLM:
+        calls: list[dict[str, Any]] = []
+
+        def complete(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("Não deveria chamar LLM sem filtro de nome")
+
+    tz = ZoneInfo("America/Sao_Paulo")
+    prefs = SessionPreferences(timezone="America/Sao_Paulo")
+    now = datetime(2026, 12, 4, 10, 0, tzinfo=tz)
+    grid_text = "\n".join(
+        [
+            "[Grade 1 — SP]",
+            "- SEX 04 | MANHÃ: SARA / ANA",
+            "- SEG 07 | MANHÃ: SARA / CARLA",
+            "- TER 08 | TARDE: CARLA / ANA",
+            "- QUA 09 | MANHÃ: ANA / JULIA",
+        ]
+    )
+    summary, ops, warnings = extract_schedule_from_document_text(
+        _FailIfCalledLLM(),  # type: ignore[arg-type]
+        filename="escala_ficticia.jpeg",
+        document_text=grid_text,
+        existing_items=[],
+        preferences=prefs,
+        now=now,
+        user_instruction=None,
+    )
+    assert ops == []
+    assert warnings == []
+    assert "nome" in summary.lower()

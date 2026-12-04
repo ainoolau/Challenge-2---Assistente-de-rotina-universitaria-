@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import math
 import os
+import re
 import tempfile
 import threading
 import time as time_mod
@@ -67,6 +68,7 @@ from .dependencies import (
 )
 from .document_import import (
     extract_schedule_from_document_text,
+    read_all_private_documents_text,
     read_private_document_text,
 )
 from .ics_export import (
@@ -2467,8 +2469,6 @@ def create_app(
         session: SessionDep,
         store_dep: StoreDep,
     ) -> ScheduleImportProposalResponse:
-        from src.data_pipeline.retrieval import get_client
-
         filename = Path(payload.filename.replace("\\", "/")).name
         if not filename or filename.lower() == SCHEDULE_MIRROR_SOURCE:
             raise HTTPException(
@@ -2479,6 +2479,8 @@ def create_app(
         def _load_doc_text() -> str:
             if document_reader is not None:
                 return document_reader(session.session_id, filename)
+            from src.data_pipeline.retrieval import get_client
+
             client = get_client()
             try:
                 return read_private_document_text(
@@ -2506,8 +2508,19 @@ def create_app(
                 detail="Documento não encontrado ou sem texto extraído nesta sessão.",
             )
 
-        existing_items = store_dep.list_schedule_items(session.session_id)
-        llm_factory = import_llm_provider or default_manager.get_llm
+        now_dt = clock()
+        single_items = store_dep.list_schedule_items(session.session_id)
+        import_horizon = Interval(
+            start=now_dt,
+            end=now_dt + timedelta(days=31),
+        )
+        recurring_items, _ = _expand_session_rules(
+            store_dep, session.session_id, session.preferences.timezone, import_horizon
+        )
+        existing_items = _merge_schedule_items(single_items, recurring_items)
+        llm_factory = import_llm_provider or (
+            lambda: default_manager.get_llm(max_tokens=3500)
+        )
         try:
             llm = await run_in_threadpool(llm_factory)
             summary, operations, warnings = await run_in_threadpool(
@@ -2517,7 +2530,8 @@ def create_app(
                 document_text=doc_text,
                 existing_items=existing_items,
                 preferences=session.preferences,
-                now=clock(),
+                now=now_dt,
+                user_instruction=payload.user_instruction,
             )
         except ServiceUnavailableError as exc:
             raise HTTPException(
@@ -2585,19 +2599,148 @@ def create_app(
         session: SessionDep,
         store_dep: StoreDep,
     ) -> ScheduleImportProposalResponse:
-        existing_items = store_dep.list_schedule_items(session.session_id)
-        llm_factory = import_llm_provider or default_manager.get_llm
-        source_label = "Mensagem no chat"
+        now_dt = clock()
+        single_items = store_dep.list_schedule_items(session.session_id)
+        import_horizon = Interval(
+            start=now_dt,
+            end=now_dt + timedelta(days=31),
+        )
+        recurring_items, _ = _expand_session_rules(
+            store_dep, session.session_id, session.preferences.timezone, import_horizon
+        )
+        existing_items = _merge_schedule_items(single_items, recurring_items)
+
+        explicit_filename = (
+            Path(payload.filename.replace("\\", "/")).name if payload.filename else None
+        )
+
+        def _load_session_docs() -> tuple[list[str], str]:
+            if document_reader is not None:
+                if explicit_filename:
+                    txt = document_reader(session.session_id, explicit_filename)
+                    return ([explicit_filename], txt) if txt.strip() else ([], "")
+                return [], ""
+            if import_llm_provider is not None:
+                return [], ""
+            from src.data_pipeline.retrieval import get_client
+
+            client = get_client()
+            try:
+                return read_all_private_documents_text(
+                    client,
+                    session_id=session.session_id,
+                    filename=explicit_filename,
+                )
+            finally:
+                client.close()
+
+        doc_filenames: list[str] = []
+        docs_text = ""
+        try:
+            doc_filenames, docs_text = await run_in_threadpool(_load_session_docs)
+        except Exception:
+            doc_filenames, docs_text = [], ""
+
+        use_private_docs = False
+        if docs_text.strip():
+            if explicit_filename:
+                use_private_docs = True
+            else:
+                msg_low = payload.message.casefold()
+                doc_hints = (
+                    "documento",
+                    "arquivo",
+                    "anexo",
+                    "pdf",
+                    "imagem",
+                    "print",
+                    "foto",
+                    "escala",
+                    "grade",
+                    "plano",
+                    "edital",
+                    "rotina",
+                    "plantão",
+                    "plantao",
+                    "residência",
+                    "residencia",
+                    "sou a ",
+                    "sou o ",
+                    "meu nome",
+                    "extrai",
+                    "import",
+                )
+                if any(hint in msg_low for hint in doc_hints):
+                    use_private_docs = True
+                else:
+                    # Verifica se algum nome/disciplina (>=4 letras) citado na mensagem existe nos documentos.
+                    docs_low = docs_text.casefold()
+                    tokens = [
+                        tok
+                        for tok in re.findall(r"[a-zà-öø-ÿ]{4,}", msg_low)
+                        if tok
+                        not in {
+                            "para",
+                            "como",
+                            "hoje",
+                            "amanha",
+                            "amanhã",
+                            "semana",
+                            "agenda",
+                            "minha",
+                            "meus",
+                            "minhas",
+                            "todos",
+                            "todas",
+                            "toda",
+                            "todo",
+                            "essa",
+                            "esse",
+                            "esta",
+                            "este",
+                            "aqui",
+                            "marca",
+                            "marcar",
+                            "coloca",
+                            "colocar",
+                            "adiciona",
+                            "adicionar",
+                            "horário",
+                            "horario",
+                            "horários",
+                            "horarios",
+                        }
+                    ]
+                    if any(tok in docs_low for tok in tokens):
+                        use_private_docs = True
+
+        llm_factory = import_llm_provider or (
+            lambda: default_manager.get_llm(max_tokens=3500)
+        )
+        if use_private_docs:
+            source_label = (
+                doc_filenames[0]
+                if len(doc_filenames) == 1
+                else f"Meus Arquivos ({len(doc_filenames)})"
+            )
+            extraction_text = docs_text
+            extraction_instruction: str | None = payload.message
+        else:
+            source_label = "Mensagem no chat"
+            extraction_text = payload.message
+            extraction_instruction = None
+
         try:
             llm = await run_in_threadpool(llm_factory)
             summary, operations, warnings = await run_in_threadpool(
                 extract_schedule_from_document_text,
                 llm,
                 filename=source_label,
-                document_text=payload.message,
+                document_text=extraction_text,
                 existing_items=existing_items,
                 preferences=session.preferences,
-                now=clock(),
+                now=now_dt,
+                user_instruction=extraction_instruction,
             )
         except ServiceUnavailableError as exc:
             raise HTTPException(

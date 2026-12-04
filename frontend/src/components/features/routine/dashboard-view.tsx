@@ -1497,7 +1497,7 @@ function AuthenticatedRoutine({
                           <span
                             className={cn(
                               "size-1.5 rounded-full",
-                              isPastDay ? "bg-muted-foreground/60" : "bg-primary",
+                              isPastDay ? "bg-muted-foreground/60" : "bg-slot-class",
                             )}
                           />
                         ) : null}
@@ -1505,7 +1505,7 @@ function AuthenticatedRoutine({
                           <span className="size-1.5 rounded-full bg-slot-study-proposed" />
                         ) : null}
                         {dayDeadlines.length > 0 ? (
-                          <span className="size-1.5 rounded-full bg-warning-accent" />
+                          <span className="size-1.5 rounded-full bg-warning" />
                         ) : null}
                         {hasDayConflict ? (
                           <span className="size-1.5 rounded-full bg-destructive" />
@@ -1518,7 +1518,7 @@ function AuthenticatedRoutine({
 
               <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t pt-2.5 text-xs text-muted-foreground">
                 <span className="inline-flex items-center gap-1.5">
-                  <span aria-hidden className="size-1.5 rounded-full bg-primary" />
+                  <span aria-hidden className="size-1.5 rounded-full bg-slot-class" />
                   Compromisso
                 </span>
                 {proposedBlocks.length > 0 ? (
@@ -1528,7 +1528,7 @@ function AuthenticatedRoutine({
                   </span>
                 ) : null}
                 <span className="inline-flex items-center gap-1.5">
-                  <span aria-hidden className="size-1.5 rounded-full bg-warning-accent" />
+                  <span aria-hidden className="size-1.5 rounded-full bg-warning" />
                   Prazo / meta
                 </span>
                 <span className="inline-flex items-center gap-1.5">
@@ -1555,13 +1555,14 @@ function AuthenticatedRoutine({
         onOpenReallocate={() => setReallocateOpen(true)}
       />
 
-      {/* Modal CRUD de Compromissos */}
+      {/* Modal CRUD de Compromissos e Metas/Provas com Prazo */}
       <ScheduleItemDialog
         open={itemDialogOpen}
         onOpenChange={setItemDialogOpen}
         preferences={schedule.preferences}
         editingItem={editingItem}
         initialDraft={itemDraft}
+        onAddGoal={(goal) => void handleAddGoal(goal)}
         onSaved={(msg) => {
           setFeedback({
             variant: "success",

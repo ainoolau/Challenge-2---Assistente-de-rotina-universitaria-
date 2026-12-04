@@ -161,9 +161,12 @@ const QUESTION_START_RE =
   /^\s*(qual|quais|quando|como|onde|por\s+que|porque|quanto|quantos|quantas|confere|conferir|o\s+que)\b/i;
 
 const SCHEDULE_EDIT_COMMAND_RE =
-  /\b(adicion[ae]|adicionar|marc[ae]|marcar|agend[ae]|agendar|cadastr[ae]|cadastrar|coloc[ae]|colocar|registr[ae]|registrar|desmarc[ae]|desmarcar|cancel[ae]|cancelar|remov[ae]|remover|apag[ae]|apagar|tir[ae]|tirar|exclu[ia]|excluir|mud[ae]|mudar|alter[ae]|alterar|remarc[ae]|remarcar|troc[ae]|trocar|mov[ae]|mover|pass[ae]\s+(?:minha|meu|a|o)\b)/i;
+  /\b(adicion[ae]|adicionar|marc[ae]|marcar|agend[ae]|agendar|cadastr[ae]|cadastrar|coloc[ae]|colocar|registr[ae]|registrar|desmarc[ae]|desmarcar|cancel[ae]|cancelar|remov[ae]|remover|apag[ae]|apagar|tir[ae]|tirar|exclu[ia]|excluir|mud[ae]|mudar|alter[ae]|alterar|remarc[ae]|remarcar|troc[ae]|trocar|mov[ae]|mover|pass[ae]\s+(?:minha|meu|a|o)\b|extra[ií][ae]?|extrair|import[ae]|importar|captur[ae]|capturar|pux[ae]|puxar)/i;
 
-function isScheduleEditCommand(text: string): boolean {
+const PRIVATE_DOC_SCHEDULE_HINT_RE =
+  /\b(sou\s+[ao]\s+\w+|meu\s+nome|escala|grade|plano\s+de\s+ensino|minha\s+rotina|meus\s+plant[oõ]es|minhas\s+aulas|minhas\s+provas)\b/i;
+
+function isScheduleEditCommand(text: string, hasPrivateDocuments = false): boolean {
   const trimmed = text.trim();
   if (!trimmed || QUESTION_START_RE.test(trimmed)) return false;
   if (
@@ -172,7 +175,17 @@ function isScheduleEditCommand(text: string): boolean {
   ) {
     return false;
   }
-  return SCHEDULE_EDIT_COMMAND_RE.test(trimmed);
+  if (SCHEDULE_EDIT_COMMAND_RE.test(trimmed)) return true;
+  if (
+    hasPrivateDocuments &&
+    PRIVATE_DOC_SCHEDULE_HINT_RE.test(trimmed) &&
+    /\b(agenda|rotina|hor[aá]rio|plant[aã]o|plant[oõ]es|escala|aulas?|provas?|turnos?)\b/i.test(
+      trimmed,
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
 
 const PLANNING_INTENT_RE =
@@ -610,7 +623,7 @@ function AuthenticatedChat({
       return;
     }
 
-    const isScheduleEdit = isScheduleEditCommand(normalized);
+    const isScheduleEdit = isScheduleEditCommand(normalized, documents.length > 0);
     const wantsPlanning = !isScheduleEdit && isPlanningQuestion(normalized);
     let currentGoals = goals;
     if (wantsPlanning && !goalsLoaded) {
