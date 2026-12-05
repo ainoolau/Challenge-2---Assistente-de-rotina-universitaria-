@@ -1217,7 +1217,11 @@ def test_audit_extracted_operations_drops_past_events_and_replaces_class_with_ex
 
 def test_ocr_preserves_low_confidence_weekday_tokens(monkeypatch: Any) -> None:
     """Dias da semana em banners coloridos (conf < 30) não devem ser apagados no OCR."""
-    from PIL import Image
+    import pytest
+
+    Image = pytest.importorskip("PIL.Image")
+    pytest.importorskip("pymupdf")
+    pytest.importorskip("whisper")
 
     from src.data_pipeline import extractors
 
