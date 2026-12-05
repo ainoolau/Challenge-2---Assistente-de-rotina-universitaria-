@@ -234,14 +234,21 @@ def read_all_private_documents_text(
     return filenames, combined
 
 
+_EXAM_LABEL_RE = re.compile(
+    r"(?i)\b(?:prova|p[1-4]|ps|substitutiva|avalia[çc][aã]o|exame|teste|reavalia[çc][aã]o)\b"
+)
+
+
 def audit_extracted_operations(
     raw_operations: Sequence[RawExtractedOperation],
     *,
     existing_items: Sequence[ScheduleItemResponse],
     preferences: SessionPreferences,
+    now: datetime | None = None,
 ) -> tuple[list[ScheduleImportOperationResponse], list[str]]:
     """Valida deterministicamente operações propostas antes de exibir ao usuário."""
     tz = ZoneInfo(preferences.timezone)
+    local_now = now.astimezone(tz) if now is not None else None
     existing_by_id = {item.item_id: item for item in existing_items}
     existing_signatures = {
         (
@@ -256,6 +263,9 @@ def audit_extracted_operations(
     warnings: list[str] = []
     seen_targets: set[str] = set()
     seen_add_sigs: set[tuple[int, int, str]] = set()
+    # Mapeia intervalo (start_ts, end_ts) -> índice em `validated` para evitar
+    # auto-conflito de Aula + Prova da mesma disciplina no mesmo horário.
+    add_by_slot: dict[tuple[int, int], list[int]] = {}
 
     for idx, raw in enumerate(raw_operations[:MAX_IMPORT_OPERATIONS], start=1):
         op_id = f"op-{idx}"
@@ -277,6 +287,11 @@ def audit_extracted_operations(
             if (end_dt - start_dt) > timedelta(hours=MAX_ITEM_DURATION_HOURS):
                 warnings.append(
                     f"Sugestão '{label}' ignorada: duração superior a {MAX_ITEM_DURATION_HOURS}h."
+                )
+                continue
+            if local_now is not None and end_dt <= local_now:
+                warnings.append(
+                    f"Sugestão '{label}' ({start_dt.strftime('%d/%m %H:%M')}) ignorada: data/horário já passou."
                 )
                 continue
 
@@ -311,7 +326,42 @@ def audit_extracted_operations(
                 )
                 continue
 
+            slot_key = (int(start_dt.timestamp()), int(end_dt.timestamp()))
+            candidate_is_exam = bool(_EXAM_LABEL_RE.search(label))
+            replaced_class = False
+            skip_redundant_class = False
+            for prev_idx in list(add_by_slot.get(slot_key, [])):
+                prev_op = validated[prev_idx]
+                if prev_op.item is None:
+                    continue
+                prev_is_exam = bool(_EXAM_LABEL_RE.search(prev_op.item.label))
+                if candidate_is_exam and not prev_is_exam:
+                    # Prova no mesmo horário substitui a aula recorrente daquele dia.
+                    warnings.append(
+                        f"Aula '{prev_op.item.label}' ({start_dt.strftime('%d/%m %H:%M')}) "
+                        f"substituída pela avaliação '{label}' no mesmo horário."
+                    )
+                    validated[prev_idx] = ScheduleImportOperationResponse(
+                        op_id=op_id,
+                        action="add",
+                        reason=raw.reason.strip(),
+                        item=candidate,
+                    )
+                    seen_add_sigs.add(sig)
+                    replaced_class = True
+                    break
+                if not candidate_is_exam and prev_is_exam:
+                    warnings.append(
+                        f"Aula '{label}' ({start_dt.strftime('%d/%m %H:%M')}) ignorada: "
+                        f"já há avaliação '{prev_op.item.label}' no mesmo horário."
+                    )
+                    skip_redundant_class = True
+                    break
+            if replaced_class or skip_redundant_class:
+                continue
+
             seen_add_sigs.add(sig)
+            add_by_slot.setdefault(slot_key, []).append(len(validated))
             validated.append(
                 ScheduleImportOperationResponse(
                     op_id=op_id,
@@ -866,6 +916,7 @@ def _try_extract_structured_grid_operations(
         raw_ops,
         existing_items=existing_items,
         preferences=preferences,
+        now=now,
     )
     summary = (
         f"Extraí {len(validated_ops)} turno(s) de {display_name} da escala '{filename}' "
@@ -973,20 +1024,27 @@ def extract_schedule_from_document_text(
         "TARDE = 13:00–18:00, NOITE = 19:00–22:00 (recortando para não invadir o sono protegido), "
         "usando `kind: 'work'` para plantões/escalas/residência e avisando no `reason` que o "
         "horário do turno é uma estimativa ajustável. "
-        "REGRA PARA PLANOS DE ENSINO E PROVAS SEM HORA NA TABELA: "
-        "(1) Se o plano informar aulas recorrentes (ex.: 'Terça-Feira e Quinta-Feira das 10h às 11h50' "
-        "ou 'Terças e quintas, das 14h às 15h50'), gere as ocorrências futuras em `next_31_days` "
-        "(respeitando a data de término/última prova do curso se constar no plano, e sem duplicar "
-        "`existing_schedule`). "
-        "(2) Quando uma tabela/lista de provas (ex.: P1, P2, P3, Prova Substitutiva) informar a "
+        "REGRA PARA PLANOS DE ENSINO, GRADES SEMANAIS E PROVAS SEM HORA NA TABELA: "
+        "(1) Se o documento informar aulas semanais recorrentes (ex.: 'Terça-Feira e Quinta-Feira "
+        "das 10h às 11h50' ou 'Quarta-feira das 18:00 às 19:00' ou 'Sexta-feira das 19:30 às 20:45'), "
+        "consulte `dates_by_weekday` e gere ocorrências futuras em `next_31_days` EXCLUSIVAMENTE nos "
+        "dias da semana explicitamente informados para aquela disciplina (NUNCA gere aula nos outros "
+        "dias da semana como Domingo/Segunda/Sábado nem trate uma disciplina semanal como diária!), "
+        "respeitando a data de encerramento/última prova do curso se constar no documento e sem duplicar "
+        "`existing_schedule`. "
+        "(2) Quando uma tabela/lista de provas (ex.: P1, P2, P3, Prova Substitutiva/PS) informar a "
         "data mas omitir o horário naquela linha, HERDE automaticamente o horário de aula da "
         "própria disciplina informado no documento (ex.: 10:00–11:50 ou 14:00–15:50) e use o "
         "título da prova com o nome da disciplina (ex.: 'Prova Substitutiva — Circuitos Polifásicos'). "
+        "Na data em que houver prova no horário da aula daquela disciplina, gere SOMENTE a prova "
+        "(NÃO gere aula + prova sobrepostas no mesmo horário!). "
         "(3) Se o cabeçalho do plano indicar claramente o semestre/ano vigente (ex.: `2026.2` ou "
         "`2º sem. 2026`), mas uma data isolada de prova trouxer um ano antigo óbvio de reaproveitamento "
         "(ex.: `10/12/2023` em um plano `2026.2`, quando `10/12/2026` cai no dia de aula da disciplina), "
         "use o ano do semestre vigente (`2026`) e registre esse ajuste no `reason`. "
-        "(4) Ignore datas já passadas (anteriores a `today_iso`). "
+        "(4) Ignore SEMPRE datas já passadas (anteriores a `today_iso`, inclusive datas de início do "
+        "semestre como `Início: 12/10/2026` — gere apenas as próximas ocorrências a partir de `today_iso` "
+        "até `Encerra:`). "
         f"Use sempre datas ISO 8601 com fuso `{offset_formatted}` (ex.: `2026-12-04T19:30:00{offset_formatted}`). "
         f"REGRA TEMPORAL OBRIGATÓRIA para expressões relativas: "
         f"'hoje' = {relative_dates['hoje']}, "
@@ -1049,5 +1107,6 @@ def extract_schedule_from_document_text(
         raw_result.operations,
         existing_items=existing_items,
         preferences=preferences,
+        now=now,
     )
     return raw_result.summary, validated_ops, warnings

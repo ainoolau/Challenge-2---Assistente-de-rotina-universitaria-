@@ -79,6 +79,15 @@ _VALID_OCR_TOKEN_RE = re.compile(
     r"(?:[A-Za-zÀ-ÖØ-öø-ÿ]{3,}|\d{1,2}[:/hH]\d{2}|\d{1,2}/\d{1,2})"
 )
 _REAL_WORD_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9]{2,}")
+# Palavras temporais críticas (dias da semana / horários / datas) que o Tesseract
+# às vezes lê corretamente sobre banners coloridos, mas com confiança < 30.
+_PRESERVED_LOW_CONF_OCR_TOKEN_RE = re.compile(
+    r"(?i)^(?:"
+    r"(?:segunda|ter[çc]a|quarta|quinta|s[eo]xta|s[aá]bado|domingo)(?:-?f[eo]ira)?"
+    r"|\d{1,2}[:hH]\d{2}(?::\d{2})?"
+    r"|\d{1,2}/\d{1,2}(?:/\d{2,4})?"
+    r")[,.:;]?$"
+)
 
 # Alucinações conhecidas do Whisper tiny em silêncio ou chiado (normalizadas)
 _WHISPER_HALLUCINATIONS: frozenset[str] = frozenset(
@@ -164,7 +173,7 @@ def _ocr_com_metricas(
             continue
         if conf < 0:
             continue
-        if conf >= 30:
+        if conf >= 30 or _PRESERVED_LOW_CONF_OCR_TOKEN_RE.match(token):
             key = (
                 int(data["block_num"][idx]),
                 int(data["par_num"][idx]),

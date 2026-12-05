@@ -2541,18 +2541,19 @@ def create_app(
         except Exception as exc:
             raw_msg = str(exc)
             if "429" in raw_msg:
-                detail = (
-                    "Limite temporário do provedor de IA (HTTP 429). "
-                    "Aguarde alguns segundos e tente novamente; nenhuma agenda foi alterada."
-                )
-            else:
-                detail = (
-                    "Não foi possível extrair compromissos deste documento no momento; "
-                    "nenhuma agenda foi alterada."
-                )
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=(
+                        "Limite temporário do provedor de IA (HTTP 429). "
+                        "Aguarde alguns segundos e tente novamente; nenhuma agenda foi alterada."
+                    ),
+                ) from exc
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=detail,
+                detail=(
+                    "Não foi possível extrair compromissos deste documento no momento; "
+                    "nenhuma agenda foi alterada."
+                ),
             ) from exc
 
         if not operations:

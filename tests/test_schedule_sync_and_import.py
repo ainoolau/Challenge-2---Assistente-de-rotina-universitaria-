@@ -1139,3 +1139,116 @@ def test_structured_grid_extractor_prompts_for_name_when_multi_person_without_fi
     assert ops == []
     assert warnings == []
     assert "nome" in summary.lower()
+
+
+def test_audit_extracted_operations_drops_past_events_and_replaces_class_with_exam() -> (
+    None
+):
+    """Bloqueia eventos no passado e substitui aula duplicada por prova no mesmo horário."""
+    tz = ZoneInfo("America/Sao_Paulo")
+    now = datetime(2026, 12, 5, 17, 0, tzinfo=tz)
+    prefs = SessionPreferences(
+        timezone="America/Sao_Paulo",
+        sleep_start=time(23, 0),
+        sleep_end=time(6, 0),
+    )
+
+    raw_ops = [
+        # Passado (outubro) -> deve ser descartado deterministicamente
+        RawExtractedOperation(
+            action="add",
+            reason="Início do semestre",
+            label="Fundamentos de Redes de Computadores",
+            start_iso="2026-10-12T18:00:00-03:00",
+            end_iso="2026-10-12T19:00:00-03:00",
+            kind="class",
+            modality="remoto",
+        ),
+        # Aula na terça 08/12 10:00–11:50 -> deve ser substituída pela PS abaixo
+        RawExtractedOperation(
+            action="add",
+            reason="Aula recorrente",
+            label="Circuitos Polifásicos — Aula",
+            start_iso="2026-12-08T10:00:00-03:00",
+            end_iso="2026-12-08T11:50:00-03:00",
+            kind="class",
+            modality="presencial",
+        ),
+        # Prova Substitutiva (PS) no mesmo horário -> prevalece sem gerar conflito
+        RawExtractedOperation(
+            action="add",
+            reason="Prova substitutiva",
+            label="Circuitos Polifásicos — PS",
+            start_iso="2026-12-08T10:00:00-03:00",
+            end_iso="2026-12-08T11:50:00-03:00",
+            kind="class",
+            modality="presencial",
+        ),
+        # Aula futura válida na quinta 10/12 -> mantida
+        RawExtractedOperation(
+            action="add",
+            reason="Aula recorrente",
+            label="Circuitos Polifásicos — Aula",
+            start_iso="2026-12-10T10:00:00-03:00",
+            end_iso="2026-12-10T11:50:00-03:00",
+            kind="class",
+            modality="presencial",
+        ),
+    ]
+
+    validated, warnings = audit_extracted_operations(
+        raw_ops,
+        existing_items=[],
+        preferences=prefs,
+        now=now,
+    )
+    labels_and_dates = [
+        (op.item.label, op.item.start.strftime("%Y-%m-%d %H:%M"))
+        for op in validated
+        if op.item is not None
+    ]
+    assert labels_and_dates == [
+        ("Circuitos Polifásicos — PS", "2026-12-08 10:00"),
+        ("Circuitos Polifásicos — Aula", "2026-12-10 10:00"),
+    ]
+    assert any("já passou" in w for w in warnings)
+    assert any("substituída pela avaliação" in w for w in warnings)
+
+
+def test_ocr_preserves_low_confidence_weekday_tokens(monkeypatch: Any) -> None:
+    """Dias da semana em banners coloridos (conf < 30) não devem ser apagados no OCR."""
+    import pytest
+
+    Image = pytest.importorskip("PIL.Image")
+    pytest.importorskip("pymupdf")
+    pytest.importorskip("whisper")
+
+    from src.data_pipeline import extractors
+
+    fake_data = {
+        "text": [
+            "Horário:",
+            "Quarta-feira",
+            "das",
+            "18:00:00",
+            "às",
+            "19:00:00",
+            "Fundamentos",
+            "de",
+            "Redes",
+        ],
+        "conf": ["88", "6", "92", "90", "85", "91", "95", "93", "94"],
+        "block_num": [1] * 9,
+        "par_num": [1] * 9,
+        "line_num": [1, 1, 1, 1, 1, 1, 2, 2, 2],
+    }
+    monkeypatch.setattr(
+        extractors.pytesseract,
+        "image_to_data",
+        lambda *_args, **_kwargs: fake_data,
+    )
+    text, valid_words, alnum_chars, mean_conf, alnum_ratio = (
+        extractors._ocr_com_metricas(Image.new("L", (100, 40), color=255), "--psm 3")
+    )
+    assert "Quarta-feira" in text
+    assert extractors._ocr_passa_gate(valid_words, alnum_chars, mean_conf, alnum_ratio)

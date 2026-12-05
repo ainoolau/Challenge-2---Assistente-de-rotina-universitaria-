@@ -409,10 +409,23 @@ export function classifyConflictError(message: string): ConflictKind {
   return "other";
 }
 
-/** Verifica se um item persistido está citado em algum conflito pré-existente. */
+const CONFLICT_ISO_RE = /\((\d{4}-\d{2}-\d{2}T[^)]+)\)\s*$/;
+
+/** Verifica se um item persistido está envolvido em algum conflito real no seu horário. */
 export function itemHasConflict(item: ScheduleItemResponse, conflicts: string[]): boolean {
-  if (conflicts.length === 0 || !item.fixed) return false;
-  return conflicts.some((msg) => msg.includes(item.label));
+  if (conflicts.length === 0 || !item.fixed || item.allow_overlap) return false;
+  const itemStartMs = new Date(item.start).getTime();
+  const itemEndMs = new Date(item.end).getTime();
+  return conflicts.some((msg) => {
+    if (!msg.includes(item.label)) return false;
+    const match = CONFLICT_ISO_RE.exec(msg);
+    if (!match) return true;
+    const conflictMs = new Date(match[1]).getTime();
+    if (Number.isNaN(conflictMs) || Number.isNaN(itemStartMs) || Number.isNaN(itemEndMs)) {
+      return true;
+    }
+    return conflictMs >= itemStartMs && conflictMs < itemEndMs;
+  });
 }
 
 /** Agrupa itens, propostas e janelas livres por dateKey no fuso da sessão. */
