@@ -1215,6 +1215,41 @@ def test_audit_extracted_operations_drops_past_events_and_replaces_class_with_ex
     assert any("substituída pela avaliação" in w for w in warnings)
 
 
+def test_audit_does_not_treat_software_testing_course_as_exam() -> None:
+    """Disciplinas com 'Teste' no nome (ex.: Processos de Teste de Software) não são provas."""
+    tz = ZoneInfo("America/Sao_Paulo")
+    now = datetime(2026, 12, 5, 18, 0, tzinfo=tz)
+    prefs = SessionPreferences(timezone="America/Sao_Paulo")
+    raw_ops = [
+        RawExtractedOperation(
+            action="add",
+            reason="Aula imersiva",
+            label="Métricas e Gerenciamento Quantitativo",
+            start_iso="2026-12-11T19:30:00-03:00",
+            end_iso="2026-12-11T20:45:00-03:00",
+            kind="class",
+            modality="remoto",
+        ),
+        RawExtractedOperation(
+            action="add",
+            reason="Aula imersiva",
+            label="Processos de Teste de Software",
+            start_iso="2026-12-11T19:30:00-03:00",
+            end_iso="2026-12-11T20:45:00-03:00",
+            kind="class",
+            modality="remoto",
+        ),
+    ]
+    validated, warnings = audit_extracted_operations(
+        raw_ops,
+        existing_items=[],
+        preferences=prefs,
+        now=now,
+    )
+    assert len(validated) == 2
+    assert warnings == []
+
+
 def test_ocr_preserves_low_confidence_weekday_tokens(monkeypatch: Any) -> None:
     """Dias da semana em banners coloridos (conf < 30) não devem ser apagados no OCR."""
     import pytest
