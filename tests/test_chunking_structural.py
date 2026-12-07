@@ -118,3 +118,31 @@ def test_real_perfis_rotina_forms_never_mixes_students():
     for chunk in chunks:
         alunos = set(re.findall(r"aluno_0[1-8]", chunk.text))
         assert len(alunos) <= 1, f"Perfis misturados no mesmo chunk: {alunos}"
+
+
+def test_schedule_mirror_subheadings_keep_activity_and_dates_in_same_chunk():
+    md = (
+        "# Minha Agenda e Rotina no Vezo\n"
+        "- Hoje: Segunda-feira, 07/12/2026 (America/Sao_Paulo). Sono protegido: 22:00 às 06:00.\n\n"
+        "## Próximos Compromissos da Agenda (a partir de Segunda-feira, 07/12/2026)\n"
+        "### ENE0289 - Circuitos Polifásicos\n"
+        "- ENE0289 - Circuitos Polifásicos (Aula, Presencial, Fixo): "
+        "Terça-feira 08/12/2026 10:00–11:50; Quinta-feira 10/12/2026 10:00–11:50.\n"
+        "### Atendimento do Professor – ENE0289\n"
+        "- Atendimento do Professor – ENE0289 (Aula, Presencial, Fixo): "
+        "Quarta-feira 09/12/2026 10:00–12:00.\n"
+    )
+    chunks = dividir_segmentos(
+        [("p. 1", md)],
+        task_type="texto",
+        source="minha_agenda_vezo.txt",
+        tokenizer=FakeTokenizer(),
+    )
+    circuitos_chunks = [
+        c
+        for c in chunks
+        if "Circuitos Polifásicos" in c.text
+        and "Terça-feira 08/12/2026 10:00–11:50" in c.text
+    ]
+    assert len(circuitos_chunks) == 1
+    assert "Seção: ENE0289 - Circuitos Polifásicos" in circuitos_chunks[0].text

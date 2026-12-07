@@ -240,6 +240,9 @@ def dividir_texto(
         section_results: list[str] = []
         buffer: list[str] = []
         for unit in _structural_units(section):
+            if buffer and re.match(r"^###\s+", unit):
+                section_results.append("\n\n".join(buffer))
+                buffer = []
             if len(unit) > tamanho:
                 if buffer:
                     section_results.append("\n\n".join(buffer))
@@ -309,43 +312,69 @@ def _token_count(text: str, tokenizer: Any) -> int:
 def _fit_token_budget(
     text: str, header: str, tokenizer: Any, max_tokens: int = MAX_EMBEDDING_TOKENS
 ) -> list[str]:
-    """Split on word boundaries until the *real tokenizer* fits the full input."""
+    """Split on line boundaries first, then word boundaries, fitting the real tokenizer."""
     if _token_count(f"{header}\n{text}", tokenizer) <= max_tokens:
         return [text]
-    units = re.findall(r"\S+\s*", text)
-    output: list[str] = []
-    current = ""
-    for unit in units:
-        candidate = current + unit
-        if _token_count(f"{header}\n{candidate}", tokenizer) <= max_tokens:
-            current = candidate
-            continue
+
+    def _split_words(piece: str) -> list[str]:
+        units = re.findall(r"\S+\s*", piece)
+        out: list[str] = []
+        current = ""
+        for unit in units:
+            candidate = current + unit
+            if _token_count(f"{header}\n{candidate}", tokenizer) <= max_tokens:
+                current = candidate
+                continue
+            if current.strip():
+                out.append(current.strip())
+                current = ""
+            if _token_count(f"{header}\n{unit}", tokenizer) <= max_tokens:
+                current = unit
+                continue
+            remainder = unit
+            while remainder:
+                lo, hi = 1, len(remainder)
+                while lo < hi:
+                    mid = (lo + hi + 1) // 2
+                    if (
+                        _token_count(f"{header}\n{remainder[:mid]}", tokenizer)
+                        <= max_tokens
+                    ):
+                        lo = mid
+                    else:
+                        hi = mid - 1
+                if _token_count(f"{header}\n{remainder[:lo]}", tokenizer) > max_tokens:
+                    raise ValueError("Cabeçalho contextual excede o limite do MiniLM.")
+                out.append(remainder[:lo].strip())
+                remainder = remainder[lo:]
         if current.strip():
-            output.append(current.strip())
-            current = ""
-        if _token_count(f"{header}\n{unit}", tokenizer) <= max_tokens:
-            current = unit
+            out.append(current.strip())
+        return [part for part in out if part]
+
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if len(lines) <= 1:
+        return _split_words(text)
+
+    output: list[str] = []
+    current_lines: list[str] = []
+    for line in lines:
+        if _token_count(f"{header}\n{line}", tokenizer) > max_tokens:
+            if current_lines:
+                output.append("\n".join(current_lines))
+                current_lines = []
+            output.extend(_split_words(line))
             continue
-        # Exceptionally long, unbreakable word (e.g., OCR noise): use
-        # a conservative character-level fallback, checked by tokenizer.
-        remainder = unit
-        while remainder:
-            lo, hi = 1, len(remainder)
-            while lo < hi:
-                mid = (lo + hi + 1) // 2
-                if (
-                    _token_count(f"{header}\n{remainder[:mid]}", tokenizer)
-                    <= max_tokens
-                ):
-                    lo = mid
-                else:
-                    hi = mid - 1
-            if _token_count(f"{header}\n{remainder[:lo]}", tokenizer) > max_tokens:
-                raise ValueError("Cabeçalho contextual excede o limite do MiniLM.")
-            output.append(remainder[:lo].strip())
-            remainder = remainder[lo:]
-    if current.strip():
-        output.append(current.strip())
+        candidate = "\n".join([*current_lines, line])
+        if (
+            current_lines
+            and _token_count(f"{header}\n{candidate}", tokenizer) > max_tokens
+        ):
+            output.append("\n".join(current_lines))
+            current_lines = [line]
+        else:
+            current_lines.append(line)
+    if current_lines:
+        output.append("\n".join(current_lines))
     return [part for part in output if part]
 
 

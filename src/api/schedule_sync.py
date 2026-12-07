@@ -195,6 +195,7 @@ def build_schedule_mirror_markdown(
             if buf_after > 0:
                 buf_parts.append(f"volta {buf_after} min")
             buf_note = f", deslocamento {' / '.join(buf_parts)}" if buf_parts else ""
+            sections.append(f"### {label}")
             sections.append(
                 f"- {label} ({kind_label}, {mod_label}, {fix_label}{buf_note}): "
                 f"{_format_slots(group_items)}."
