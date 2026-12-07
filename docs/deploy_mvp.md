@@ -196,13 +196,14 @@ az containerapp env storage set \
 .\.venv\Scripts\python.exe scripts/smoke_e2e.py --api-only --api-url https://vezo-iota.vercel.app/api
 ```
 
-**Resultado validado em produção (`8/8 [PASS]`):**
-- `API GET /health` (`status=200`, `db_ok=True`, `qdrant_ok=True`, `llm_configured=True`)
+**Resultado validado em produção (`10/10 [PASS]`):**
+- `API GET /health` (`status=200`, `db_ok=True`, `db_persistent=True`, `qdrant_ok=True`, `llm_configured=True`)
 - `POST /sessions` com cookie `HttpOnly` atravessando Vercel ↔ Azure
 - `GET /sessions/me`
 - `POST /schedule` + trava determinística `409` de sono protegido
 - `POST /schedule/optimize` + rejeição sem efeitos colaterais
 - `GET /schedule/export.ics` (`text/calendar; charset=utf-8`)
+- `DELETE /sessions/me` (revogação completa LGPD + limpeza Qdrant/SQLite) e validação de ausência de `405`
 
 ### 5.2. Validação ao vivo de RAG + Cross-Encoder Reranker + Guardrail
 - **Consulta factual** (*"Quando é a aula de Econometria?"*): `200 OK` em ~`4,18 s`, respondendo com citação literal `[C1: perfis_rotina_forms.txt]` (score `0.7042`).
@@ -211,5 +212,5 @@ az containerapp env storage set \
 ### 5.3. Checklist rápido antes da apresentação aos mentores
 1. **2 minutos antes:** abra `https://vezo-iota.vercel.app/api/health` e faça 1 pergunta no chat para aquecer a réplica do Azure (`minReplicas: 0`).
 2. **Limites de upload em produção (alinhados ao teto de 4,5 MB da Vercel Hobby):** TXT até **1 MB**, DOCX até **3 MB**, PDF/imagens/áudio até **4 MB** (PDF máx. 25 páginas; áudio entre 0,8 s e 2 min; cota de 10 arquivos/sessão). Áudios sem fala e fotos sem texto legível são bloqueados com HTTP `422`.
-3. **Persistência da sessão:** com o cookie `HttpOnly` de 30 dias (sliding expiration) e o volume **Azure Files** montado em `/data`, a rotina e as preferências permanecem salvas ao fechar/reabrir o PWA e mesmo após o contêiner hibernar. Para resetar a sessão na demonstração, use **Ajustes → Privacidade e LGPD → Revogar consentimento e apagar meus dados**.
+3. **Persistência da sessão:** com o cookie `HttpOnly` de 30 dias (sliding expiration) e o **Azure Blob Snapshot Sync** (`VEZO_DB_BLOB_SAS_URL`, `"db_persistent": true`), a rotina e as preferências permanecem salvas ao fechar/reabrir o PWA e mesmo após o contêiner hibernar (*scale-to-zero*). Para resetar a sessão na demonstração, use **Ajustes → Privacidade e LGPD → Revogar consentimento e apagar meus dados**.
 4. **Plano B local:** mantenha `docker compose -f infra/docker-compose.yml up -d` testado localmente caso o Wi-Fi do evento oscile.

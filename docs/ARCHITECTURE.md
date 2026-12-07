@@ -1,10 +1,10 @@
 # ARCHITECTURE — Arquitetura Técnica do Projeto Vezo
 
-> **Versão:** 2.0 (Núcleo Técnico Completo: RAG Idempotente/LGPD + Multiagentes + Motor Determinístico `src/core/` + API FastAPI/SQLite `src/api/`)
+> **Versão:** 3.0 (MVP Completo em Produção: RAG Estrutural + Reranker + Multiagentes + Motor Determinístico `src/core/` + API FastAPI/SQLite/Blob Sync `src/api/` + MLOps `src/mlops/` + PWA Next.js `frontend/`)
 > **Guia didático para a equipe:** consulte [`docs/guia_arquitetura_vezo.md`](guia_arquitetura_vezo.md) para explicações passo a passo, persistência poliglota e exemplos práticos de integração.
 > **Runtime Backend:** Python `3.11.x` (`>=3.11,<3.12`)
-> **Frontend Alvo:** PWA em Next.js / React + Tailwind CSS + shadcn/ui
-> **Infraestrutura Local:** Docker Compose (Qdrant `v1.12.1` + MLflow `v2.19.0`)
+> **Frontend Oficial:** PWA em Next.js / React + Tailwind CSS + shadcn/ui (`frontend/`, paleta oficial 60-30-10)
+> **Infraestrutura:** Docker Compose local (Qdrant `v1.12.1` + MLflow `v2.19.0` + API) e produção (Vercel + Azure Container Apps `2 vCPU / 4 GiB RAM` + Qdrant Cloud + Azure Blob Snapshot Sync)
 
 ---
 
@@ -54,24 +54,24 @@ flowchart LR
     Res -.-> Groq
     Ana -.-> Groq
     Val -.-> Groq
-    Orch -.->|"src/mlops/ (planejado)"| MLflow
+    Orch -.->|"src/mlops/tracker.py"| MLflow
     Pipe -.->|"Métricas de retrieval"| MLflow
 ```
 
 ---
 
-## 2. Estado Atual vs. Arquitetura-Alvo
+## 2. Estado Atual vs. Evolução de Fechamento (`11/12` entrega · `14/12` apresentação)
 
-| Camada | Diretório | Estado Atual | Próxima Evolução (MVP `11/12`) |
+| Camada | Diretório | Estado Atual | Próxima Evolução (Reta Final / Pós-MVP) |
 | :--- | :--- | :--- | :--- |
-| **Pipeline de Dados & Retrieval** | `src/data_pipeline/` | **Implementado v2** (`extractors.py`, `sanitizer.py`, `ingestion.py` idempotente, `retrieval.py`) | Chunking estrutural + Contextual Retrieval + Reranking (Top-10 → Top-3) |
-| **Motor Determinístico Compartilhado** | `src/core/` | **Implementado** (`schemas.py`, `planning.py`: buffers globais/por slot, `free_windows`, `plan`, `rebalance` com diff, `audit_plan`, `audit_rebalance`) | Exposição visual de diffs/janelas no PWA e exportação `.ics` (se priorizada) |
-| **Sistema Multiagentes** | `src/agents/` | **Implementado v1.1** (`schemas`, `llm`, `research`, `analysis`, `validation`, `orchestrator`, `demo`, fachada `planning.py`; validado ao vivo com 5 chunks) | Instrumentação MLflow por execução |
-| **Backend API & Sessões** | `src/api/` | **Implementado** (`main.py`, `storage.py`, `dependencies.py`, `schemas.py` — FastAPI + SQLite + sessões `HttpOnly`/`X-Session-Token` + confirmação transacional) | Integração ao Docker Compose (`TASK-F5-02`), streaming SSE opcional e ingestão incremental |
-| **Benchmark LLM vs. RAG** | `scripts/scenarios/`, `tests/benchmark_*` | **Implementado** (Golden Set v1.0.0, Schema v1.0.0, Cenários 1, 3 e 4) | Reexecução comparativa após chunking estrutural |
-| **Observabilidade MLOps** | `src/mlops/` | **Reservado** (`__init__.py` vazio; Docker MLflow pronto) | Tracker MLflow para retrieval, benchmark e execuções multiagentes |
-| **Frontend PWA** | `frontend/` *(novo)* | **Pronto para plugar** (`src/ui/` legado vazio) | PWA Next.js/React + Tailwind + shadcn/ui consumindo `src/api/` |
-| **Infraestrutura Local** | `infra/` | **Implementado** (`docker-compose.yml`: Qdrant + MLflow) | Adicionar serviço FastAPI + script de bootstrap (`TASK-F5-02`) |
+| **Pipeline de Dados & Retrieval** | `src/data_pipeline/` | **Implementado v3.0.2** (`extractors.py`, `limits.py`, `sanitizer.py`, `ingestion.py` com chunking estrutural + Contextual Retrieval, `retrieval.py`, `reranker.py` Top-10 → Top-3 `alpha=0.50`) | `pymupdf.find_tables()` em PDFs digitais + spike A/B `RapidOCR (latin)` (Fase 3/4); Busca Híbrida BM25 + Dense no Pós-MVP |
+| **Motor Determinístico Compartilhado** | `src/core/` | **Implementado** (`schemas.py`, `planning.py`: buffers globais/por slot, `free_windows`, `plan`, `rebalance` com diff, `audit_plan`, `audit_rebalance`) | Integração completa com extração determinística de regras recorrentes (`document_import.py` → `recurrence.py`) |
+| **Sistema Multiagentes** | `src/agents/` | **Implementado** (`schemas`, `llm`, `research`, `analysis`, `validation`, `orchestrator`, `demo`, fachada `planning.py`) + instrumentação MLflow | Manutenção e release `main` |
+| **Backend API & Sessões** | `src/api/` | **Implementado em produção** (`main.py`, `storage.py`, `blob_sync.py`, `recurrence.py`, `schedule_sync.py`, `document_import.py`, `ics_export.py` — sessões multiplataforma QR Code zero PII, RAG privado, upload/áudio, `.ics`) | Refatoração `document_import.py` → `recurrence.py` + gate anti-ementa (Fase 2) |
+| **Benchmark LLM vs. RAG** | `scripts/scenarios/`, `tests/benchmark_*` | **Implementado e consolidado** (Golden Set v1.0.0, Schema v1.0.0, Cenários 1, 3, 4 + painel comparativo e ablação de reranking em `docs/portal/evidencias.md`) | Congelado como evidência oficial do pitch |
+| **Observabilidade MLOps** | `src/mlops/` | **Implementado** (`tracker.py` + `tests/test_mlops.py` integrados ao MLflow) | Manutenção |
+| **Frontend PWA** | `frontend/` | **Implementado em produção na Vercel** (Next.js App Router + Tailwind + shadcn/ui, paleta oficial 60-30-10, Dark Mode, Hoje/Semana/Mês, Chat com citações/upload/áudio e pareamento QR Code) | Release final `develop → main` |
+| **Infraestrutura & Deploy** | `infra/`, `Dockerfile`, `.github/workflows/` | **Implementado** (Docker Compose integrado + GHCR + Azure Container Apps `4 GiB RAM` + Azure Blob Snapshot Sync + Qdrant Cloud + Vercel + MkDocs Pages) | Release `main` e smoke E2E final |
 
 ---
 
@@ -80,7 +80,7 @@ flowchart LR
 ### 3.1. Extração Multimodal com Localizadores (`extractors.py`)
 
 - **Imagens (`.png`, `.jpg`, `.jpeg`):** `extrair_texto_imagem` via Tesseract OCR (`lang="por"`, `--psm 6`, `Pillow`, localizador `"imagem"`).
-- **Áudio (`.ogg`, `.mp3`, `.wav`):** `transcrever_audio_com_tempos` / `transcrever_audio` via `openai-whisper` (`tiny`, `language="pt"`, `fp16=False`, cache `@lru_cache(maxsize=1)`), preservando faixas `"MM:SS-MM:SS"`.
+- **Áudio (`.ogg`, `.mp3`, `.wav`, `.webm`, `.m4a`):** `transcrever_audio_com_tempos` / `transcrever_audio` via `openai-whisper` (`tiny`, `language="pt"`, `fp16=False`, gate acústico anti-silêncio/alucinação, cache `@lru_cache(maxsize=1)`), preservando faixas `"MM:SS-MM:SS"`.
 - **PDF (`.pdf`):** `extrair_paginas_pdf` / `extrair_texto_pdf` via `PyMuPDF` com fallback automático para renderização 2x + Tesseract OCR por página, preservando `"p. N"`.
 - **Word (`.docx`) e Texto (`.txt`):** `extrair_texto_word` (`python-docx`, parágrafos + tabelas com separador `|`) e leitura UTF-8 com BOM (`utf-8-sig`, localizador `"documento"`).
 
@@ -91,7 +91,7 @@ flowchart LR
 
 ### 3.3. Ingestão Batch Idempotente e Contrato Vetorial (`ingestion.py`, `retrieval.py`)
 
-- **Coleção Qdrant:** `rotina_estudante_multimodal` (`INGESTION_VERSION = "2.0.0"`).
+- **Coleção Qdrant:** `rotina_estudante_multimodal` (`INGESTION_VERSION = "3.0.2"`, chunking estrutural + Contextual Retrieval com orçamento real de `128` tokens e Cross-Encoder Reranker opcional via `VEZO_ENABLE_RERANKER=true`, `alpha=0.50`, limiar `0.24`).
 - **Modelo de Embeddings:** `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (**384 dimensões**, distância **COSINE**, execução em CPU).
 - **Idempotência:** IDs determinísticos via `uuid5(NAMESPACE_URL, f"{user_id}:{source}:{chunk_index}")`, deduplicação intra-batch, skip por `file_hash` + `ingestion_version` (sem recriar a coleção por padrão; `--recreate` opcional) e limpeza de chunks órfãos quando um arquivo é reduzido.
 - **Payload por ponto (6 obrigatórios preservados + 8 metadados de citação/auditoria):**
@@ -129,7 +129,7 @@ Implementada com **FastAPI + Pydantic v2 + SQLite transacional** (`VezoStore`, c
 
 ### 5.1. Persistência Poliglota & Sessões Seguras (`storage.py`, `dependencies.py`)
 
-- **Tabelas SQLite:** `sessions` (com `token_hash` SHA-256, `schedule_version` para controle otimista de concorrência, preferências de fuso/sono/buffers e consentimento LGPD), `schedule_items` (`fixed` vs. blocos flexíveis `study`), `proposals` (`pending`/`confirmed`/`rejected` com `base_version`) e `chat_messages`.
+- **Tabelas SQLite:** `sessions` (preferências de fuso/sono/buffers, `schedule_version` e consentimento LGPD obrigatório), `session_tokens` (múltiplos aparelhos por sessão via hash SHA-256), `pairing_codes` (pareamento multiplataforma zero PII com TTL 5 min), `schedule_items`, `schedule_rules` e `schedule_rule_exceptions` (recorrência semanal real com horários flexíveis por dia), `proposals` (`pending`/`confirmed`/`rejected` com `base_version`) e `chat_messages`. Em produção (Azure Container Apps Express), a durabilidade sobrevive a *scale-to-zero* via **Azure Blob Snapshot Sync** (`src/api/blob_sync.py`).
 - **Autenticação de sessão MVP:** `POST /sessions` gera token aleatório (`secrets.token_urlsafe(32)`), persiste apenas o hash SHA-256, emite cookie `vezo_session` (`HttpOnly`, `SameSite=Lax`) e aceita fallback opcional via header `X-Session-Token` (Swagger/PWA). Titularidade validada exclusivamente pelo token da sessão (sem `session_id` manipulável na URL).
 
 ### 5.2. Contrato Oficial de Endpoints (`src/api/main.py`)
@@ -144,24 +144,24 @@ Implementada com **FastAPI + Pydantic v2 + SQLite transacional** (`VezoStore`, c
 - `POST /schedule/reallocate` — executa `src.core.planning.rebalance` + `audit_rebalance` sobre os blocos flexíveis do horizonte e salva proposta `pending` com diff explícito e `requires_confirmation=True`.
 - `POST /schedule/proposals/{proposal_id}/confirm` — valida titularidade, status `pending`, reaudita invariantes, verifica `base_version == schedule_version` (`409 Conflict` se defasada) e aplica os blocos flexíveis em transação atômica SQLite preservando sono e fixos.
 - `POST /schedule/proposals/{proposal_id}/reject` — rejeita proposta preservando a agenda intacta.
-- `POST /documents/upload` / `GET /documents` — upload autenticado de PDF, TXT, DOCX e imagens PNG/JPG/JPEG (limite de 10 MiB), extração e mascaramento PII antes de indexar em `vezo_user_private`; listagem limitada à sessão.
+- `POST /documents/upload` / `GET /documents` / `DELETE /documents/{filename}` / `POST /documents/extract-schedule` — upload autenticado de PDF, TXT, DOCX, imagens (PNG/JPG/JPEG) e áudios (MP3/OGG/WAV/WEBM/M4A) com limites alinhados ao teto de `4,5 MB` da Vercel (`src/data_pipeline/limits.py`), extração e mascaramento PII antes de indexar em `vezo_user_private`, e proposta de importação de compromissos sujeita a confirmação.
+- `POST /sessions/pairing-code` / `POST /sessions/link` / `POST /sessions/logout` / `DELETE /sessions/devices/others` / `DELETE /sessions/me` — acesso multiplataforma via QR Code/código curto 5 min (zero PII) e revogação completa LGPD (limpa Qdrant privado + SQLite + cookies).
 - O campo `scope` em `POST /chat/query` aceita `private` ou `demo` (padrão `demo`); consultas privadas filtram `user_id` da sessão e `corpus_scope=private` no Qdrant.
 - `POST /chat/query` / `GET /chat/history` — executa `MultiAgentOrchestrator` de forma assíncrona (`run_in_threadpool`), devolve resposta, `abstained`, `citations` tipadas, `limitations`/`gaps`, cria proposta pendente (`proposal_id`) quando houver planejamento e retorna `503` sanitizado em indisponibilidade de Qdrant/Groq (sem inventar resposta).
 
 ---
 
-## 6. Camada de Frontend PWA (`frontend/` — Arquitetura-Alvo)
+## 6. Camada de Frontend PWA (`frontend/`)
 
-- **Stack:** Next.js (App Router) + React + TypeScript + Tailwind CSS + shadcn/ui.
-- **PWA:** `manifest.webmanifest`, ícones e comportamento responsivo instalável em dispositivos móveis.
-- **Integração:** cliente HTTP tipado apontando para `NEXT_PUBLIC_API_URL` (FastAPI, `credentials: "include"` ou `X-Session-Token`), consumindo os contratos OpenAPI de `/sessions`, `/preferences`, `/schedule`, `/schedule/optimize`, `/schedule/reallocate`, `/schedule/proposals/{id}/confirm|reject` e `/chat/query`.
-- **Nota sobre `src/ui/`:** o pacote `src/ui/` (e `streamlit` no `pyproject.toml`) permanece legado/reservado; a interface oficial do produto será o PWA em `frontend/`.
+- **Stack:** Next.js (App Router) + React + TypeScript + Tailwind CSS + shadcn/ui com **paleta oficial 60-30-10** (`frontend/src/styles/tokens.css`), Dark Mode sem FOUC e Splash Screen.
+- **PWA:** `manifest.webmanifest`, ícones e layout responsivo instalável em dispositivos móveis (Dashboard Hoje/Semana/Mês `DOM–SAB`, Chat integrado com citações/propostas/upload/gravação de áudio e rota `/conectar` com QR Code SVG local).
+- **Integração:** cliente HTTP tipado apontando para `NEXT_PUBLIC_API_URL` (`/api` via proxy same-origin na Vercel ou `http://localhost:8000` localmente, `credentials: "include"` ou `X-Session-Token`), consumindo os contratos OpenAPI da API FastAPI.
 
 ---
 
 ## 7. Observabilidade, Benchmark e Infraestrutura
 
-- **MLflow (`infra/docker-compose.yml` → `http://localhost:5000`):** backend SQLite + artifacts em volume Docker `routine_mlflow_data`. A camada `src/mlops/` registrará parâmetros (`embedding_model`, `chunk_size`, `threshold`, `llm_model`, `top_k`), métricas (`hit_at_3`, `mrr`, `latency_ms`, `rate_limit_wait_ms`, `input_tokens`, `output_tokens`, `abstention_rate`) e artefatos sanitizados.
+- **MLflow (`infra/docker-compose.yml` → `http://localhost:5000`):** backend SQLite + artifacts em volume Docker `routine_mlflow_data`. O módulo `src/mlops/tracker.py` registra parâmetros (`embedding_model`, `chunk_size`, `threshold`, `llm_model`, `top_k`), métricas (`hit_at_3`, `mrr`, `latency_ms`, `rate_limit_wait_ms`, `input_tokens`, `output_tokens`, `abstention_rate`) e artefatos sanitizados.
 - **Benchmark Comparativo (`tests/benchmark_*`, `scripts/scenarios/`):** Golden Set oficial (`GS-01`–`GS-12`, v1.0.0) e JSON Schema Draft 2020-12 (`contract_version: 1.0.0`). `zero_shot.py` permanece 100% isolado de Qdrant/RAG.
-- **CI/CD (`.github/workflows/ci.yml`):** esteira modular com 5 matrizes e gates (`Backend Approved` incluindo `test_planning_core.py` e auto-ativação de `test_api.py`, `MLOps Approved`, `Infra Approved` com guardrails LGPD/binários/`.db`, `Frontend Approved` auto-ativável e `Runtime Approved`), consolidados no gate obrigatório `ci-verde`.
+- **CI/CD (`.github/workflows/ci.yml` e `docker-publish.yml`):** esteira modular com 5 matrizes e gates (`Backend Approved` cobrindo API, `.ics`, Sync/Import, Blob Sync, LGPD/Uploads, Multiplataforma e Recorrência; `MLOps Approved`; `Infra Approved` com guardrails LGPD/binários/`.db`; `Frontend Approved` validando lint/typecheck/build do PWA; e `Runtime Approved`), consolidados no gate obrigatório `ci-verde`, além de publicação automática GHCR + deploy Azure Container Apps.
 

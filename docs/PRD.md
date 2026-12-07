@@ -2,8 +2,8 @@
 
 > **Produto:** Vezo (`assistente-rotina-academica`)
 > **Contexto:** Challenge 2 — Residência em IA (UnB / Instituto Eldorado / Softex) · *Big Idea:* Qualidade de Vida
-> **Marco de Entrega Final:** `11/12/2026`
-> **Status:** Em desenvolvimento ativo (Backend RAG & Multiagentes v1 consolidados; API, Observabilidade e PWA em construção)
+> **Entrega / Congelamento do MVP:** `11/12/2026` · **Apresentação Final:** `14/12/2026`
+> **Status:** MVP completo em produção (`develop` publicada na Vercel + Azure Container Apps + Qdrant Cloud); em ciclo final de refino arquitetural e release para `main`
 
 ---
 
@@ -19,7 +19,7 @@ O **Vezo** resolve esse problema oferecendo um assistente confiável, auditável
 
 ---
 
-## 2. Objetivos Estratégicos da Entrega (`11/12/2026`)
+## 2. Objetivos Estratégicos da Entrega (`11/12/2026` · Apresentação `14/12/2026`)
 
 1. **Rigor Técnico e Aprendizado (Residência em IA):** manter excelente observabilidade (MLflow), evidências quantitativas de benchmark (LLM vs. RAG vs. Multiagentes) e arquitetura limpa, testável e documentada.
 2. **Impacto de Produto ("Brilho no Olho" dos Mentores):** entregar um **PWA responsivo e polido** de ponta a ponta (Next.js/React + FastAPI), com sessões persistentes, visual limpo (sem cara genérica de *vibe coding*) e demonstração fluida no desktop e no celular.
