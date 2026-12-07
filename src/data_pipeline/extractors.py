@@ -622,6 +622,122 @@ def transcrever_audio(caminho_audio: str) -> str:
 # EXTRAÇÃO DE TEXTO DE PDF
 
 
+def _renderizar_tabela_pdf_markdown(pagina: Any, tabela: Any) -> str | None:
+    """Converte uma tabela detectada pelo PyMuPDF em Markdown sem perda de espaços."""
+    rows_data: list[list[str]] = []
+    for row in getattr(tabela, "rows", []) or []:
+        vals: list[str] = []
+        for cell in getattr(row, "cells", []) or []:
+            if cell is None:
+                vals.append("")
+            else:
+                bruto = pagina.get_text("text", clip=pymupdf.Rect(cell))
+                vals.append(" ".join(bruto.split()).replace("|", "/"))
+        if any(vals):
+            rows_data.append(vals)
+
+    n_cols = max((len(r) for r in rows_data), default=0)
+    if len(rows_data) < 2 or n_cols < 2:
+        return None
+
+    padded = [r + [""] * (n_cols - len(r)) for r in rows_data]
+    keep_cols = [c for c in range(n_cols) if any(r[c] for r in padded)]
+    if len(keep_cols) < 2:
+        return None
+
+    compact = [[r[c] for c in keep_cols] for r in padded]
+    non_empty_cells = sum(1 for r in compact for v in r if v)
+    if non_empty_cells < 3:
+        return None
+
+    md_lines = [
+        "| " + " | ".join(compact[0]) + " |",
+        "| " + " | ".join(["---"] * len(keep_cols)) + " |",
+        *("| " + " | ".join(r) + " |" for r in compact[1:]),
+    ]
+    return "\n".join(md_lines)
+
+
+def _extrair_texto_pagina_pdf_digital(pagina: Any) -> str:
+    """Extrai texto de página PDF digital preservando tabelas em Markdown sem duplicação."""
+    texto_bruto = pagina.get_text("text").strip()
+    if not texto_bruto:
+        return ""
+
+    try:
+        finder = pagina.find_tables()
+        tabelas = list(getattr(finder, "tables", []) or [])
+    except Exception:
+        return texto_bruto
+
+    tabelas_validas: list[tuple[Any, str]] = []
+    for tabela in tabelas:
+        bbox = getattr(tabela, "bbox", None)
+        if bbox is None:
+            continue
+        md = _renderizar_tabela_pdf_markdown(pagina, tabela)
+        if md is not None:
+            tabelas_validas.append((pymupdf.Rect(bbox), md))
+
+    if not tabelas_validas:
+        return texto_bruto
+
+    table_rects = [rect for rect, _ in tabelas_validas]
+    elementos: list[tuple[float, float, str]] = [
+        (round(float(rect.y0), 1), round(float(rect.x0), 1), md)
+        for rect, md in tabelas_validas
+    ]
+
+    page_dict = pagina.get_text("dict")
+    for blk in page_dict.get("blocks", []):
+        if blk.get("type") != 0:
+            continue
+        segmento: list[str] = []
+        seg_rect: Any = None
+
+        for line in blk.get("lines", []):
+            lrect = pymupdf.Rect(line["bbox"])
+            larea = float(lrect.get_area())
+            dentro_tabela = False
+            if larea > 0.0:
+                for trect in table_rects:
+                    inter = lrect & trect
+                    if not inter.is_empty and (float(inter.get_area()) / larea) >= 0.5:
+                        dentro_tabela = True
+                        break
+            if dentro_tabela:
+                if segmento and seg_rect is not None:
+                    elementos.append(
+                        (
+                            round(float(seg_rect.y0), 1),
+                            round(float(seg_rect.x0), 1),
+                            "\n".join(segmento),
+                        )
+                    )
+                    segmento = []
+                    seg_rect = None
+                continue
+            ltext = "".join(
+                str(span.get("text", "")) for span in line.get("spans", [])
+            ).strip()
+            if ltext:
+                if seg_rect is None:
+                    seg_rect = lrect
+                segmento.append(ltext)
+        if segmento and seg_rect is not None:
+            elementos.append(
+                (
+                    round(float(seg_rect.y0), 1),
+                    round(float(seg_rect.x0), 1),
+                    "\n".join(segmento),
+                )
+            )
+
+    elementos.sort(key=lambda item: (item[0], item[1]))
+    combinado = "\n\n".join(texto for _, _, texto in elementos).strip()
+    return combinado or texto_bruto
+
+
 def extrair_paginas_pdf(caminho_pdf: str) -> list[tuple[str, str]]:
     """Extrai texto de PDFs digitais ou digitalizados com limites anti-DoS."""
     caminho = Path(caminho_pdf)
@@ -655,7 +771,7 @@ def extrair_paginas_pdf(caminho_pdf: str) -> list[tuple[str, str]]:
             )
 
         for numero, pagina in enumerate(documento, start=1):
-            texto = pagina.get_text("text").strip()
+            texto = _extrair_texto_pagina_pdf_digital(pagina)
 
             # Se não há texto digital, usamos OCR na página (com limite anti-DoS).
             if not texto:

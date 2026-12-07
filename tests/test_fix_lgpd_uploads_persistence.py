@@ -440,3 +440,87 @@ def test_upload_returns_422_with_friendly_message_when_extractor_rejects(
         assert client.get("/documents").json() == []
 
     qdrant_raw.close()
+
+
+# ---------------------------------------------------------------------------
+# Fase 3 (Parte A): Extração tabular em PDFs digitais com pymupdf.find_tables()
+# ---------------------------------------------------------------------------
+
+
+def test_extractors_pdf_digital_tables_markdown_without_duplication(tmp_path: Path):
+    pymupdf = pytest.importorskip("pymupdf")
+    extractors = pytest.importorskip("src.data_pipeline.extractors")
+
+    pdf_path = tmp_path / "grade_tabular.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+
+    page.insert_text((50, 50), "Grade Horária - Semestre 2026.2", fontsize=13)
+
+    # Desenha tabela 3x4 explícita com bordas e acentuação PT-BR.
+    xs = [50, 170, 290, 450, 545]
+    ys = [90, 120, 155, 190]
+    shape = page.new_shape()
+    for x in xs:
+        shape.draw_line((x, ys[0]), (x, ys[-1]))
+    for y in ys:
+        shape.draw_line((xs[0], y), (xs[-1], y))
+    shape.finish(color=(0, 0, 0), width=1)
+    shape.commit()
+
+    rows = [
+        ["Dia", "Horário", "Disciplina", "Sala"],
+        ["Terça-Feira", "18:00-19:15", "Cálculo Numérico", "Sala A3"],
+        ["Quinta-Feira", "19:30-21:00", "Programação Linear", "Lab B2"],
+    ]
+    for r_idx, row in enumerate(rows):
+        for c_idx, cell_text in enumerate(row):
+            rect = pymupdf.Rect(
+                xs[c_idx] + 4, ys[r_idx] + 4, xs[c_idx + 1] - 4, ys[r_idx + 1] - 4
+            )
+            page.insert_textbox(rect, cell_text, fontsize=10)
+
+    page.insert_text((50, 240), "Observação: frequência mínima de 75%.", fontsize=11)
+    doc.save(pdf_path)
+    doc.close()
+
+    paginas = extractors.extrair_paginas_pdf(str(pdf_path))
+    assert len(paginas) == 1
+    loc, texto = paginas[0]
+    assert loc == "p. 1"
+
+    assert "| Dia | Horário | Disciplina | Sala |" in texto
+    assert "| --- | --- | --- | --- |" in texto
+    assert "| Terça-Feira | 18:00-19:15 | Cálculo Numérico | Sala A3 |" in texto
+    assert "| Quinta-Feira | 19:30-21:00 | Programação Linear | Lab B2 |" in texto
+
+    # Ordem vertical preservada (cabeçalho -> tabela -> rodapé) e zero duplicação.
+    idx_header = texto.index("Grade Horária - Semestre 2026.2")
+    idx_table = texto.index("| Dia | Horário | Disciplina | Sala |")
+    idx_footer = texto.index("Observação: frequência mínima de 75%.")
+    assert idx_header < idx_table < idx_footer
+    assert texto.count("Cálculo Numérico") == 1
+    assert texto.count("Programação Linear") == 1
+    assert texto.count("Observação: frequência mínima de 75%.") == 1
+
+
+def test_extractors_pdf_plain_text_without_tables_preserved(tmp_path: Path):
+    pymupdf = pytest.importorskip("pymupdf")
+    extractors = pytest.importorskip("src.data_pipeline.extractors")
+
+    pdf_path = tmp_path / "edital_texto.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((60, 72), "Edital de Monitoria 2026.2", fontsize=14)
+    page.insert_text(
+        (60, 110), "Inscrições abertas até 15/12/2026 no portal acadêmico.", fontsize=11
+    )
+    doc.save(pdf_path)
+    doc.close()
+
+    paginas = extractors.extrair_paginas_pdf(str(pdf_path))
+    assert len(paginas) == 1
+    _, texto = paginas[0]
+    assert "Edital de Monitoria 2026.2" in texto
+    assert "Inscrições abertas até 15/12/2026" in texto
+    assert "| --- |" not in texto
