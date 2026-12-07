@@ -543,6 +543,72 @@ _SCHEDULE_RELEVANT_LINE_RE = re.compile(
 )
 _PURE_CALENDAR_GRID_LINE_RE = re.compile(r"^[\d\sDSTQdstq]+$")
 
+# Gate determinístico anti-ementa (M-12): distingue horários/datas concretas de agenda
+# de cargas horárias ("60h", "90h") e códigos de semestre ("2026/2") típicos de ementas.
+_CONCRETE_CLOCK_TIME_RE = re.compile(
+    r"(?i)(?:"
+    r"(?<!\d)(?:[01]?\d|2[0-3]):[0-5]\d(?!\d)"
+    r"|(?<!\d)(?:[01]?\d|2[0-3])h[0-5]\d(?!\d)"
+    r"|(?<!\d)(?:[01]?\d|2[0-3])h(?:[0-5]\d)?\s*(?:[-–—]|[àa]s?)\s*(?:[01]?\d|2[0-3])(?:h(?:[0-5]\d)?|:[0-5]\d)?(?!\d)"
+    r"|\b(?:[àa]s|das)\s+(?:[01]?\d|2[0-3])h(?:[0-5]\d)?\b"
+    r")"
+)
+_CONCRETE_DATE_RE = re.compile(
+    r"(?i)(?:"
+    r"(?<!\d)(?:0?[1-9]|[12]\d|3[01])[/-](?:0?[1-9]|1[0-2])(?:[/-](?:19|20)?\d{2})?(?!\d)"
+    r"|(?<!\d)20\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?!\d)"
+    r"|\b(?:0?[1-9]|[12]\d|3[01])\s+de\s+(?:jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)[a-zç]*\b"
+    r")"
+)
+_WEEKDAY_ANCHOR_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:segunda|ter[çc]a|quarta|quinta|s[eo]xta|s[aá]bado|domingo)(?:-?f[eo]ira)?\b"
+    r"|\b(?:seg|ter|qua|qui|sex|s[aá]b|dom)(?:\.|[-/]\s*(?:seg|ter|qua|qui|sex|s[aá]b|dom)\b|\s+(?:0?[1-9]|[12]\d|3[01])\b)"
+    r")"
+)
+_RELATIVE_ANCHOR_RE = re.compile(r"(?i)\b(?:hoje|amanh[ãa]|depois\s+de\s+amanh[ãa])\b")
+_DATED_EVENT_SIGNAL_RE = re.compile(
+    r"(?i)\b(?:prova|p[1-4]|ps|substitutiva|avalia[çc][aã]o|exame|entrega|"
+    r"apresenta[çc][aã]o|semin[aá]rio|feriado|recesso|cancelad[oa]|"
+    r"n[aã]o\s+haver[aá]\s+aula|plant[aã]o|reuni[aã]o|consulta|aula|"
+    r"in[íi]cio\s+das\s+aulas|t[ée]rmino|encerra|prazo)\b"
+)
+_SCHEDULE_CHANGE_NOTICE_RE = re.compile(
+    r"(?i)\b(?:cancelad[oa]|n[aã]o\s+haver[aá]\s+aula|n[aã]o\s+ter[áa]\s+aula|"
+    r"feriado|recesso|ser[áa]\s+remot[oa]|home\s+office|passa\s+para|adiad[oa])\b"
+)
+_SHIFT_TABLE_SIGNAL_RE = re.compile(
+    r"(?i)(?:[|\t].*\b(?:manh[aã]|tarde|noite)\b|\b(?:manh[aã]|tarde|noite)\b.*[|\t])"
+)
+
+
+def has_concrete_schedule_signals(document_text: str) -> bool:
+    """Retorna True apenas se o documento tiver sinais concretos de agenda/compromissos.
+
+    Evita acionar o LLM em ementas e grades curriculares que citam apenas disciplina,
+    código, créditos e carga horária (ex.: '60h', '2026/2') sem dias/horários reais.
+    """
+    if not document_text or not document_text.strip():
+        return False
+    if "[Grade " in document_text:
+        return True
+
+    has_clock = bool(_CONCRETE_CLOCK_TIME_RE.search(document_text))
+    has_date = bool(_CONCRETE_DATE_RE.search(document_text))
+    has_weekday = bool(_WEEKDAY_ANCHOR_RE.search(document_text))
+    has_relative = bool(_RELATIVE_ANCHOR_RE.search(document_text))
+    has_anchor = has_date or has_weekday or has_relative
+
+    if has_clock and has_anchor:
+        return True
+    if has_date and bool(_DATED_EVENT_SIGNAL_RE.search(document_text)):
+        return True
+    if has_weekday and bool(_SCHEDULE_CHANGE_NOTICE_RE.search(document_text)):
+        return True
+    if has_anchor and bool(_SHIFT_TABLE_SIGNAL_RE.search(document_text)):
+        return True
+    return False
+
 
 def _normalize_match_key(text: str) -> str:
     import unicodedata
@@ -1028,6 +1094,19 @@ def extract_schedule_from_document_text(
         filename.strip().casefold() == "mensagem no chat"
         and cleaned_instruction is None
     )
+    if (
+        not is_chat_message
+        and cleaned_instruction is None
+        and not has_concrete_schedule_signals(document_text)
+    ):
+        return (
+            f"O documento '{filename}' não apresenta horários ou datas concretas de compromissos "
+            "(parece ser uma ementa, grade curricular ou texto informativo). "
+            "Envie um plano de ensino com dias e horários de aula, calendário de provas ou escala "
+            "para extrair compromissos para sua agenda.",
+            [],
+            [],
+        )
     source_wording_rule = (
         "Como este pedido veio diretamente da conversa do usuário no chat (e NÃO de um arquivo), "
         "escreva o campo `reason` como algo natural como 'Solicitado na mensagem do chat' "
