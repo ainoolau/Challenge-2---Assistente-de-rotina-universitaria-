@@ -307,17 +307,19 @@ def test_extractors_reject_random_photo_without_text(
     draw.polygon([(360, 120), (400, 60), (440, 140)], fill=(95, 70, 55))
     img.save(img_path, format="JPEG")
 
-    # Mesmo se Tesseract retornar ruído de baixa confiança, o gate rejeita
+    # Mesmo se RapidOCR retornar caixas vazias ou ruído de baixa confiança, o gate rejeita
+    from types import SimpleNamespace
+
     monkeypatch.setattr(
-        extractors.pytesseract,
-        "image_to_data",
-        lambda *a, **k: {
-            "text": ["", ".", "|", "a", "~"],
-            "conf": ["-1", "18", "22", "31", "15"],
-            "block_num": [0, 1, 1, 1, 1],
-            "par_num": [0, 1, 1, 1, 1],
-            "line_num": [0, 1, 1, 1, 1],
-        },
+        extractors,
+        "carregar_motor_ocr",
+        lambda: (
+            lambda *_a, **_k: SimpleNamespace(
+                boxes=[[[10, 10], [20, 10], [20, 20], [10, 20]]],
+                txts=["~"],
+                scores=[0.22],
+            )
+        ),
     )
     with pytest.raises(ExtractionValidationError, match="texto legível"):
         extractors.extrair_texto_imagem(str(img_path))
@@ -524,3 +526,80 @@ def test_extractors_pdf_plain_text_without_tables_preserved(tmp_path: Path):
     assert "Edital de Monitoria 2026.2" in texto
     assert "Inscrições abertas até 15/12/2026" in texto
     assert "| --- |" not in texto
+
+
+# ---------------------------------------------------------------------------
+# Fase 4: Reconstrução geométrica (x, y) e gate OCR (stdlib pura — roda no CI leve)
+# ---------------------------------------------------------------------------
+
+
+def test_ocr_layout_reconstructs_borderless_table_with_multiline_cells():
+    from src.data_pipeline.ocr_layout import OCRBox, extrair_texto_de_caixas_ocr
+
+    boxes = [
+        # Título livre acima da tabela
+        OCRBox(40, 20, 420, 46, "GRADE SEMANAL DE ROTINA", 0.99),
+        # Cabeçalho 4 colunas
+        OCRBox(40, 80, 140, 105, "Horário", 0.99),
+        OCRBox(200, 80, 360, 105, "Segunda-feira", 0.99),
+        OCRBox(420, 80, 560, 105, "Terça-feira", 0.99),
+        OCRBox(620, 80, 770, 105, "Quarta-feira", 0.99),
+        # Linha 1 (célula multi-linha com col 0 centralizada verticalmente)
+        OCRBox(200, 125, 380, 148, "Cálculo Numérico", 0.98),
+        OCRBox(420, 125, 580, 148, "Programação Linear", 0.99),
+        OCRBox(620, 125, 780, 148, "Cálculo Numérico", 0.98),
+        OCRBox(40, 140, 155, 162, "08:00 - 10:00", 0.99),
+        OCRBox(200, 152, 310, 174, "Sala B2", 0.97),
+        # Linha 2
+        OCRBox(40, 200, 155, 222, "10:00 - 12:00", 0.99),
+        OCRBox(200, 200, 360, 222, "Redes de Computadores", 0.99),
+        OCRBox(420, 200, 560, 222, "Estudo Autônomo", 0.98),
+        OCRBox(620, 200, 770, 222, "Redes de Computadores", 0.99),
+    ]
+    texto = extrair_texto_de_caixas_ocr(boxes, img_w=900)
+    assert "GRADE SEMANAL DE ROTINA" in texto
+    assert "| Horário | Segunda-feira | Terça-feira | Quarta-feira |" in texto
+    assert "| --- | --- | --- | --- |" in texto
+    assert (
+        "| 08:00 - 10:00 | Cálculo Numérico Sala B2 | Programação Linear | Cálculo Numérico |"
+        in texto
+    )
+    assert (
+        "| 10:00 - 12:00 | Redes de Computadores | Estudo Autônomo | Redes de Computadores |"
+        in texto
+    )
+
+
+def test_ocr_layout_reconstructs_side_by_side_cards_and_rejects_noise():
+    from src.data_pipeline.ocr_layout import OCRBox, extrair_texto_de_caixas_ocr
+
+    cards_boxes = [
+        # Card 1 (x=20..260)
+        OCRBox(20, 30, 180, 50, "ATIVIDADE IMERSIVA", 0.98),
+        OCRBox(20, 65, 250, 85, "Horário: Quarta-feira das 18:00 às 19:00", 0.99),
+        OCRBox(20, 105, 240, 125, "Fundamentos de Redes", 0.99),
+        OCRBox(20, 140, 230, 160, "Início: 12/10/2026 Encerra: 19/12/2026", 0.99),
+        # Card 2 (x=340..580)
+        OCRBox(340, 30, 500, 50, "ATIVIDADE IMERSIVA", 0.98),
+        OCRBox(340, 65, 570, 85, "Horário: Sexta-feira das 19:30 às 20:45", 0.98),
+        OCRBox(340, 105, 560, 125, "Métricas de Projetos", 0.99),
+        OCRBox(340, 140, 550, 160, "Início: 12/10/2026 Encerra: 19/12/2026", 0.99),
+        # Card 3 (x=660..900)
+        OCRBox(660, 30, 820, 50, "ATIVIDADE IMERSIVA", 0.98),
+        OCRBox(660, 65, 890, 85, "Horário: Quarta-feira das 19:30 às 20:45", 0.99),
+        OCRBox(660, 105, 880, 125, "Testes de Software", 0.99),
+        OCRBox(660, 140, 870, 160, "Início: 12/10/2026 Encerra: 19/12/2026", 0.99),
+    ]
+    texto = extrair_texto_de_caixas_ocr(cards_boxes, img_w=960)
+    assert "[Card 1]" in texto and "[Card 2]" in texto and "[Card 3]" in texto
+    assert texto.index("Fundamentos de Redes") < texto.index("[Card 2]")
+    assert texto.index("Sexta-feira") < texto.index("[Card 3]")
+
+    # Gate anti-foto-sem-texto rejeita lista vazia ou ruído de baixa confiança
+    with pytest.raises(ExtractionValidationError, match="texto legível"):
+        extrair_texto_de_caixas_ocr([], img_w=640)
+    with pytest.raises(ExtractionValidationError, match="texto legível"):
+        extrair_texto_de_caixas_ocr(
+            [OCRBox(10, 10, 40, 30, "a~|", 0.25), OCRBox(50, 10, 80, 30, "...", 0.40)],
+            img_w=640,
+        )

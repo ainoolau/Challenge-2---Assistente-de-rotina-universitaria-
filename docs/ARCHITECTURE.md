@@ -79,9 +79,9 @@ flowchart LR
 
 ### 3.1. Extração Multimodal com Localizadores (`extractors.py`)
 
-- **Imagens (`.png`, `.jpg`, `.jpeg`):** `extrair_texto_imagem` via Tesseract OCR (`lang="por"`, `--psm 6`, `Pillow`, localizador `"imagem"`).
+- **Imagens (`.png`, `.jpg`, `.jpeg`):** `extrair_texto_imagem` via **RapidOCR (`onnxruntime`, modelo `latin_PP-OCRv5_rec_mobile`)** em modo híbrido — recorte determinístico de células com folha de contato em lote para grades compactas com bordas explícitas + reconstrução geométrica `(x, y)` (`src/data_pipeline/ocr_layout.py`: cards paralelos, tabelas sem bordas e linhas) + gate determinístico anti-foto-sem-texto.
 - **Áudio (`.ogg`, `.mp3`, `.wav`, `.webm`, `.m4a`):** `transcrever_audio_com_tempos` / `transcrever_audio` via `openai-whisper` (`tiny`, `language="pt"`, `fp16=False`, gate acústico anti-silêncio/alucinação, cache `@lru_cache(maxsize=1)`), preservando faixas `"MM:SS-MM:SS"`.
-- **PDF (`.pdf`):** `extrair_paginas_pdf` / `extrair_texto_pdf` via `PyMuPDF` com fallback automático para renderização 2x + Tesseract OCR por página, preservando `"p. N"`.
+- **PDF (`.pdf`):** `extrair_paginas_pdf` / `extrair_texto_pdf` via `PyMuPDF` com extração tabular nativa (`pagina.find_tables()` → Markdown sem duplicação) e fallback automático para renderização 2x + RapidOCR híbrido por página, preservando `"p. N"`.
 - **Word (`.docx`) e Texto (`.txt`):** `extrair_texto_word` (`python-docx`, parágrafos + tabelas com separador `|`) e leitura UTF-8 com BOM (`utf-8-sig`, localizador `"documento"`).
 
 ### 3.2. Sanitização PII e Segregação de Corpus (`sanitizer.py`)

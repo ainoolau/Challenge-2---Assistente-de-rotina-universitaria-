@@ -1250,43 +1250,20 @@ def test_audit_does_not_treat_software_testing_course_as_exam() -> None:
     assert warnings == []
 
 
-def test_ocr_preserves_low_confidence_weekday_tokens(monkeypatch: Any) -> None:
-    """Dias da semana em banners coloridos (conf < 30) não devem ser apagados no OCR."""
-    import pytest
+def test_ocr_layout_preserves_weekday_tokens_and_passes_gate() -> None:
+    """Dias da semana com acento e horários passam pelo gate e layout (x, y) sem perda."""
+    from src.data_pipeline.ocr_layout import OCRBox, extrair_texto_de_caixas_ocr
 
-    Image = pytest.importorskip("PIL.Image")
-    pytest.importorskip("pymupdf")
-    pytest.importorskip("whisper")
-
-    from src.data_pipeline import extractors
-
-    fake_data = {
-        "text": [
-            "Horário:",
-            "Quarta-feira",
-            "das",
-            "18:00:00",
-            "às",
-            "19:00:00",
-            "Fundamentos",
-            "de",
-            "Redes",
-        ],
-        "conf": ["88", "6", "92", "90", "85", "91", "95", "93", "94"],
-        "block_num": [1] * 9,
-        "par_num": [1] * 9,
-        "line_num": [1, 1, 1, 1, 1, 1, 2, 2, 2],
-    }
-    monkeypatch.setattr(
-        extractors.pytesseract,
-        "image_to_data",
-        lambda *_args, **_kwargs: fake_data,
-    )
-    text, valid_words, alnum_chars, mean_conf, alnum_ratio = (
-        extractors._ocr_com_metricas(Image.new("L", (100, 40), color=255), "--psm 3")
-    )
+    boxes = [
+        OCRBox(20, 20, 360, 44, "Horário: Quarta-feira das 18:00:00 às 19:00:00", 0.99),
+        OCRBox(20, 56, 300, 80, "Fundamentos de Redes de Computadores", 0.98),
+        OCRBox(20, 92, 340, 116, "Horário: Sexta-feira das 19:30:00 às 20:45:00", 0.98),
+    ]
+    text = extrair_texto_de_caixas_ocr(boxes, img_w=600)
     assert "Quarta-feira" in text
-    assert extractors._ocr_passa_gate(valid_words, alnum_chars, mean_conf, alnum_ratio)
+    assert "Sexta-feira" in text
+    assert "18:00:00" in text
+    assert "Fundamentos de Redes" in text
 
 
 def test_anti_syllabus_gate_blocks_curriculum_without_calling_llm() -> None:
