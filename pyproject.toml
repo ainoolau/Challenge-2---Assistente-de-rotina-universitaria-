@@ -16,7 +16,6 @@ dependencies = [
     "python-docx",
     "uvicorn>=0.28.0",
     "pydantic>=2.6.0",
-    "streamlit>=1.32.0",
     "mlflow>=2.11.0",
     "qdrant-client>=1.8.0",
     "sentence-transformers>=2.5.0",

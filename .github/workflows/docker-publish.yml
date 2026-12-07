@@ -3,7 +3,6 @@ name: Publish Backend Docker Image (GHCR)
 on:
   push:
     branches:
-      - feat/task-f5-07-deploy-prep
       - develop
       - main
     paths:
