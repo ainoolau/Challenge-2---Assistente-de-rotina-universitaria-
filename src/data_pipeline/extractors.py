@@ -5,7 +5,6 @@ import os
 import re
 import unicodedata
 import zipfile
-from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -14,7 +13,6 @@ from typing import Any
 # Bibliotecas externas
 import numpy as np
 import pymupdf
-import pytesseract
 import whisper
 from docx import Document
 from dotenv import load_dotenv
@@ -37,6 +35,12 @@ from .limits import (
     MIN_AUDIO_SECONDS,
     ExtractionValidationError,
 )
+from .ocr_layout import (
+    MIN_OCR_BOX_SCORE,
+    VALID_OCR_TOKEN_RE,
+    OCRBox,
+    extrair_texto_de_caixas_ocr,
+)
 
 __all__ = [
     "ExtractionValidationError",
@@ -55,10 +59,12 @@ __all__ = [
     "MAX_UPLOAD_BYTES_BY_EXT",
     "MIN_AUDIO_SECONDS",
     "carregar_modelo_whisper",
+    "carregar_motor_ocr",
     "extrair_paginas_pdf",
     "extrair_texto_imagem",
     "extrair_texto_pdf",
     "extrair_texto_word",
+    "preaquecer_motor_ocr",
     "transcrever_audio",
     "transcrever_audio_com_tempos",
 ]
@@ -67,27 +73,10 @@ __all__ = [
 RAIZ = Path(__file__).resolve().parents[2]
 load_dotenv(RAIZ / ".env")
 
-# Configura o caminho do Tesseract
-caminho_tesseract = os.getenv("TESSERACT_CMD")
-
-if caminho_tesseract:
-    pytesseract.pytesseract.tesseract_cmd = caminho_tesseract
-
 Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
-_VALID_OCR_TOKEN_RE = re.compile(
-    r"(?:[A-Za-zÀ-ÖØ-öø-ÿ]{3,}|\d{1,2}[:/hH]\d{2}|\d{1,2}/\d{1,2})"
-)
+_MAX_OCR_INFERENCE_SIDE = 2400
 _REAL_WORD_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9]{2,}")
-# Palavras temporais críticas (dias da semana / horários / datas) que o Tesseract
-# às vezes lê corretamente sobre banners coloridos, mas com confiança < 30.
-_PRESERVED_LOW_CONF_OCR_TOKEN_RE = re.compile(
-    r"(?i)^(?:"
-    r"(?:segunda|ter[çc]a|quarta|quinta|s[eo]xta|s[aá]bado|domingo)(?:-?f[eo]ira)?"
-    r"|\d{1,2}[:hH]\d{2}(?::\d{2})?"
-    r"|\d{1,2}/\d{1,2}(?:/\d{2,4})?"
-    r")[,.:;]?$"
-)
 
 # Alucinações conhecidas do Whisper tiny em silêncio ou chiado (normalizadas)
 _WHISPER_HALLUCINATIONS: frozenset[str] = frozenset(
@@ -148,61 +137,75 @@ def _is_degenerate_repetition(text: str) -> bool:
     return False
 
 
-def _ocr_com_metricas(
-    imagem_preparada: Image.Image, config: str
-) -> tuple[str, int, int, float, float]:
-    """Executa Tesseract com image_to_data e calcula métricas de legibilidade."""
-    data = pytesseract.image_to_data(
-        imagem_preparada,
-        lang="por",
-        config=config,
-        output_type=pytesseract.Output.DICT,
-    )
-    n_items = len(data.get("text", []))
-    lines: dict[tuple[int, int, int], list[str]] = {}
-    valid_confs: list[float] = []
-    valid_words = 0
+@lru_cache(maxsize=1)
+def carregar_motor_ocr() -> Any:
+    """Carrega RapidOCR (ONNX Runtime + modelo latin PP-OCRv5) uma única vez."""
+    from rapidocr import EngineType, LangRec, ModelType, OCRVersion, RapidOCR
 
-    for idx in range(n_items):
-        token = str(data["text"][idx] or "").strip()
-        if not token:
-            continue
-        try:
-            conf = float(data["conf"][idx])
-        except (TypeError, ValueError):
-            continue
-        if conf < 0:
-            continue
-        if conf >= 30 or _PRESERVED_LOW_CONF_OCR_TOKEN_RE.match(token):
-            key = (
-                int(data["block_num"][idx]),
-                int(data["par_num"][idx]),
-                int(data["line_num"][idx]),
+    params: dict[str, Any] = {
+        "Global.log_level": "warning",
+        "Det.engine_type": EngineType.ONNXRUNTIME,
+        "Rec.engine_type": EngineType.ONNXRUNTIME,
+        "Cls.engine_type": EngineType.ONNXRUNTIME,
+        "Rec.lang_type": LangRec.LATIN,
+        "Rec.ocr_version": OCRVersion.PPOCRV5,
+        "Rec.model_type": ModelType.MOBILE,
+    }
+    model_dir = os.getenv("VEZO_OCR_MODEL_DIR", "").strip()
+    if model_dir:
+        params["Global.model_root_dir"] = model_dir
+    return RapidOCR(params=params)
+
+
+def preaquecer_motor_ocr() -> None:
+    """Garante carga e cache local dos 3 modelos ONNX (det, cls e rec latin)."""
+    from PIL import ImageDraw
+
+    motor = carregar_motor_ocr()
+    img = Image.new("RGB", (220, 64), color=(255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.text((20, 22), "Vezo 2026", fill=(0, 0, 0))
+    motor(np.asarray(img))
+
+
+def _executar_ocr_rapidocr(imagem_rgb: Image.Image) -> str:
+    """Executa RapidOCR (latin) + reconstrução geométrica (x, y) + gate anti-ruído."""
+    prep = imagem_rgb
+    largura, altura = prep.size
+    maior_lado = max(largura, altura)
+    if maior_lado > _MAX_OCR_INFERENCE_SIDE:
+        escala = _MAX_OCR_INFERENCE_SIDE / float(maior_lado)
+        prep = prep.resize(
+            (max(1, int(round(largura * escala))), max(1, int(round(altura * escala)))),
+            Image.Resampling.LANCZOS,
+        )
+
+    motor = carregar_motor_ocr()
+    res = motor(np.asarray(prep))
+    raw_boxes = getattr(res, "boxes", None)
+    raw_txts = getattr(res, "txts", None)
+    raw_scores = getattr(res, "scores", None)
+
+    caixas: list[OCRBox] = []
+    if raw_boxes is not None and raw_txts is not None and raw_scores is not None:
+        for pts, txt, score in zip(raw_boxes, raw_txts, raw_scores, strict=False):
+            cleaned = " ".join(str(txt or "").split()).strip()
+            if not cleaned:
+                continue
+            xs = [float(p[0]) for p in pts]
+            ys = [float(p[1]) for p in pts]
+            caixas.append(
+                OCRBox(
+                    x0=min(xs),
+                    y0=min(ys),
+                    x1=max(xs),
+                    y1=max(ys),
+                    text=cleaned,
+                    score=float(score),
+                )
             )
-            lines.setdefault(key, []).append(token)
-        if conf >= 45 and _VALID_OCR_TOKEN_RE.search(token):
-            valid_words += 1
-            valid_confs.append(conf)
 
-    reconstructed = "\n".join(
-        " ".join(tokens) for _, tokens in sorted(lines.items()) if tokens
-    ).strip()
-    no_spaces = "".join(reconstructed.split())
-    alnum_chars = sum(1 for ch in no_spaces if ch.isalnum())
-    alnum_ratio = (alnum_chars / len(no_spaces)) if no_spaces else 0.0
-    mean_conf = (sum(valid_confs) / len(valid_confs)) if valid_confs else 0.0
-    return reconstructed, valid_words, alnum_chars, mean_conf, alnum_ratio
-
-
-def _ocr_passa_gate(
-    valid_words: int, alnum_chars: int, mean_conf: float, alnum_ratio: float
-) -> bool:
-    return (
-        valid_words >= 4
-        and alnum_chars >= 20
-        and mean_conf >= 50.0
-        and alnum_ratio >= 0.55
-    )
+    return extrair_texto_de_caixas_ocr(caixas, prep.width)
 
 
 def _agrupar_indices_contiguos(indices: np.ndarray, tolerancia: int = 3) -> list[int]:
@@ -244,7 +247,7 @@ def _normalizar_celula_ocr(celula_cinza: Image.Image) -> Image.Image | None:
         scale = min(3, max(2, int(round(90 / max(1, h)))))
         img = img.resize((w * scale, h * scale), Image.Resampling.LANCZOS)
 
-    # Borda branca generosa evita cortes do Tesseract em caracteres próximos às arestas.
+    # Borda branca generosa evita cortes em caracteres próximos às arestas da célula.
     return ImageOps.expand(img, border=12, fill=255)
 
 
@@ -310,20 +313,16 @@ def _extrair_tabelas_grade_imagem(imagem_cinza: Image.Image) -> str | None:
     if not tabelas_validas or total_celulas > 260:
         return None
 
-    def _ocr_celula(prep: Image.Image) -> str:
-        bruto = pytesseract.image_to_string(prep, lang="por", config="--psm 6").strip()
-        if not bruto:
-            bruto = pytesseract.image_to_string(
-                prep, lang="por", config="--psm 7"
-            ).strip()
-        partes = [
-            " ".join(linha.split()).replace("|", "/")
-            for linha in bruto.splitlines()
-            if linha.strip()
-        ]
-        return " / ".join(partes)
+    # Garante que a grade com bordas represente parte substancial da imagem
+    # (evita capturar apenas um card/widget de dashboard e descartar o restante da tela).
+    area_tabelas = sum(
+        (ys[-1] - ys[0]) * (xs[-1] - xs[0]) for ys, xs in tabelas_validas
+    )
+    if (area_tabelas / float(largura * altura)) < 0.35:
+        return None
 
-    # Prepara todos os recortes antes de executar OCR em paralelo.
+    # Prepara todos os recortes antes de montar uma folha de contato com margens brancas
+    # generosas, permitindo 1 única inferência RapidOCR (20-30x mais rápido que célula a célula).
     celulas_preparadas: list[tuple[int, int, int, Image.Image]] = []
     estruturas: list[list[list[str]]] = []
     for t_idx, (ys, xs) in enumerate(tabelas_validas):
@@ -350,18 +349,87 @@ def _extrair_tabelas_grade_imagem(imagem_cinza: Image.Image) -> str | None:
     if not celulas_preparadas:
         return None
 
-    max_workers = max(1, min(4, (os.cpu_count() or 2)))
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        textos_ocr = list(
-            pool.map(_ocr_celula, [item[3] for item in celulas_preparadas])
+    motor = carregar_motor_ocr()
+    gutter = 40
+    max_canvas_w = 1800
+    max_canvas_h = 1800
+
+    # Empacota células em lotes (normalmente 1 único canvas) mantendo separação total.
+    batches: list[
+        tuple[int, int, list[tuple[int, int, int, int, int, int, int, Image.Image]]]
+    ] = []
+    cur_items: list[tuple[int, int, int, int, int, int, int, Image.Image]] = []
+    cur_x = gutter
+    cur_y = gutter
+    row_h = 0
+    used_w = gutter
+
+    for t_idx, r_idx, c_idx, prep in celulas_preparadas:
+        cw, ch = prep.size
+        if cur_x > gutter and (cur_x + cw + gutter) > max_canvas_w:
+            cur_x = gutter
+            cur_y += row_h + gutter
+            row_h = 0
+        if cur_items and (cur_y + ch + gutter) > max_canvas_h:
+            batches.append((used_w, cur_y + row_h + gutter, cur_items))
+            cur_items = []
+            cur_x = gutter
+            cur_y = gutter
+            row_h = 0
+            used_w = gutter
+        cur_items.append(
+            (t_idx, r_idx, c_idx, cur_x, cur_y, cur_x + cw, cur_y + ch, prep)
         )
+        cur_x += cw + gutter
+        used_w = max(used_w, cur_x)
+        row_h = max(row_h, ch)
+    if cur_items:
+        batches.append((used_w, cur_y + row_h + gutter, cur_items))
+
+    celula_linhas: dict[tuple[int, int, int], list[tuple[float, float, str]]] = {}
+    for canvas_w, canvas_h, slots in batches:
+        canvas = Image.new("RGB", (canvas_w, canvas_h), color=(255, 255, 255))
+        for _, _, _, sx0, sy0, _, _, prep in slots:
+            canvas.paste(prep.convert("RGB"), (sx0, sy0))
+
+        res = motor(np.asarray(canvas))
+        raw_boxes = getattr(res, "boxes", None)
+        raw_txts = getattr(res, "txts", None)
+        raw_scores = getattr(res, "scores", None)
+        if raw_boxes is None or raw_txts is None or raw_scores is None:
+            continue
+
+        for pts, txt, score in zip(raw_boxes, raw_txts, raw_scores, strict=False):
+            cleaned = " ".join(str(txt or "").split()).replace("|", "/").strip()
+            if not cleaned or float(score) < MIN_OCR_BOX_SCORE:
+                continue
+            xs_b = [float(p[0]) for p in pts]
+            ys_b = [float(p[1]) for p in pts]
+            xc = (min(xs_b) + max(xs_b)) / 2.0
+            yc = (min(ys_b) + max(ys_b)) / 2.0
+            for t_idx, r_idx, c_idx, sx0, sy0, sx1, sy1, _ in slots:
+                if (sx0 - 10) <= xc <= (sx1 + 10) and (sy0 - 10) <= yc <= (sy1 + 10):
+                    celula_linhas.setdefault((t_idx, r_idx, c_idx), []).append(
+                        (min(ys_b) - sy0, min(xs_b) - sx0, cleaned)
+                    )
+                    break
 
     tokens_validos = 0
-    for (t_idx, r_idx, c_idx, _), valor in zip(
-        celulas_preparadas, textos_ocr, strict=False
-    ):
+    for (t_idx, r_idx, c_idx), itens in celula_linhas.items():
+        itens.sort(key=lambda item: (item[0], item[1]))
+        linhas_cel: list[list[tuple[float, float, str]]] = []
+        for item in itens:
+            if linhas_cel and abs(item[0] - linhas_cel[-1][0][0]) <= 14.0:
+                linhas_cel[-1].append(item)
+            else:
+                linhas_cel.append([item])
+        partes_cel = [
+            " ".join(t for _, _, t in sorted(ln, key=lambda x: x[1]))
+            for ln in linhas_cel
+        ]
+        valor = " / ".join(p for p in partes_cel if p)
         estruturas[t_idx][r_idx][c_idx] = valor
-        if _VALID_OCR_TOKEN_RE.search(valor):
+        if VALID_OCR_TOKEN_RE.search(valor):
             tokens_validos += 1
 
     blocos_estruturados: list[str] = []
@@ -397,7 +465,7 @@ def _extrair_tabelas_grade_imagem(imagem_cinza: Image.Image) -> str | None:
         if len(itens_bloco) >= 2:
             blocos_estruturados.append("\n".join(itens_bloco))
 
-    if not blocos_estruturados or tokens_validos < 6:
+    if not blocos_estruturados or tokens_validos < 10:
         return None
     resultado = "\n\n".join(blocos_estruturados).strip()
     no_spaces = "".join(resultado.split())
@@ -408,10 +476,11 @@ def _extrair_tabelas_grade_imagem(imagem_cinza: Image.Image) -> str | None:
 
 
 def extrair_texto_imagem(caminho_imagem: str) -> str:
-    """
-    Extrai o texto de uma imagem usando Tesseract OCR em português,
-    com detecção de grades/tabelas, proteção anti-OOM e gate determinístico
-    de legibilidade (rejeita fotos aleatórias sem texto real).
+    """Extrai texto de uma imagem usando RapidOCR (ONNX latin) em modo híbrido:
+
+    1. Recorte determinístico célula-a-célula para grades compactas com bordas pretas;
+    2. Reconstrução geométrica (x, y) (cards, tabelas sem borda e linhas) nos demais casos;
+    3. Proteção anti-OOM e gate determinístico anti-foto-sem-texto.
     """
     caminho = Path(caminho_imagem)
 
@@ -431,7 +500,8 @@ def extrair_texto_imagem(caminho_imagem: str) -> str:
                     "A imagem tem resolução muito alta (máximo 16 MP ou 4500 px de lado). "
                     "Envie um print ou uma foto redimensionada."
                 )
-            cinza_original = imagem.convert("L")
+            rgb_original = imagem.convert("RGB")
+            cinza_original = rgb_original.convert("L")
     except Image.DecompressionBombError as exc:
         raise ExtractionValidationError(
             "A imagem tem resolução acima do limite permitido (16 MP)."
@@ -441,7 +511,7 @@ def extrair_texto_imagem(caminho_imagem: str) -> str:
             "Arquivo de imagem inválido ou corrompido. Envie PNG ou JPG."
         ) from exc
 
-    # Prioriza OCR célula-a-célula quando a imagem é uma grade/escala tabular clara.
+    # Prioriza OCR célula-a-célula quando a imagem é uma grade/escala com bordas explícitas.
     texto_tabular = _extrair_tabelas_grade_imagem(cinza_original)
     if texto_tabular is not None:
         if len(texto_tabular) > MAX_CHARS_BY_EXT[".png"]:
@@ -450,34 +520,7 @@ def extrair_texto_imagem(caminho_imagem: str) -> str:
             )
         return texto_tabular
 
-    cinza = cinza_original
-    maior_lado = max(largura, altura)
-    if maior_lado < 1400:
-        escala = min(3, max(1, MAX_IMAGE_UPSCALED_SIDE // maior_lado))
-    elif maior_lado < 2000:
-        escala = min(2, max(1, MAX_IMAGE_UPSCALED_SIDE // maior_lado))
-    else:
-        escala = 1
-    if escala > 1:
-        cinza = cinza.resize(
-            (largura * escala, altura * escala),
-            Image.Resampling.LANCZOS,
-        )
-    preparada = ImageOps.autocontrast(cinza)
-
-    texto, valid_words, alnum_chars, mean_conf, alnum_ratio = _ocr_com_metricas(
-        preparada, "--psm 3"
-    )
-    if not _ocr_passa_gate(valid_words, alnum_chars, mean_conf, alnum_ratio):
-        texto_fb, vw_fb, ac_fb, mc_fb, ar_fb = _ocr_com_metricas(preparada, "--psm 6")
-        if _ocr_passa_gate(vw_fb, ac_fb, mc_fb, ar_fb):
-            texto = texto_fb
-        else:
-            raise ExtractionValidationError(
-                "Não encontramos texto legível nesta imagem. "
-                "Envie um print ou foto nítida de uma grade, edital ou aviso."
-            )
-
+    texto = _executar_ocr_rapidocr(rgb_original)
     if len(texto) > MAX_CHARS_BY_EXT[".png"]:
         raise ExtractionValidationError(
             "O texto extraído da imagem excede o limite permitido por arquivo."
@@ -787,14 +830,15 @@ def extrair_paginas_pdf(caminho_pdf: str) -> list[tuple[str, str]]:
                 pixmap = pagina.get_pixmap(
                     matrix=pymupdf.Matrix(scale, scale), alpha=False
                 )
-                imagem = Image.open(BytesIO(pixmap.tobytes("png")))
+                imagem = Image.open(BytesIO(pixmap.tobytes("png"))).convert("RGB")
                 texto_tabular = _extrair_tabelas_grade_imagem(imagem.convert("L"))
                 if texto_tabular is not None:
                     texto = texto_tabular
                 else:
-                    texto = pytesseract.image_to_string(
-                        imagem, lang="por", config="--psm 6"
-                    ).strip()
+                    try:
+                        texto = _executar_ocr_rapidocr(imagem)
+                    except ExtractionValidationError:
+                        texto = ""
 
             if texto:
                 total_chars += len(texto)

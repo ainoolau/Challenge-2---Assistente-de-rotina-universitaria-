@@ -1,7 +1,7 @@
 """Limites determinísticos de upload e extração multimodal (zero dependências externas).
 
 Mantido separado de `extractors.py` para permitir importação em ambientes leves
-(ex.: CI sem `pymupdf`, `whisper`, `pytesseract` ou `Pillow`).
+(ex.: CI sem `pymupdf`, `whisper`, `rapidocr` ou `Pillow`).
 """
 
 from __future__ import annotations

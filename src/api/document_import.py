@@ -928,7 +928,7 @@ def _compact_document_for_schedule_import(
 
 
 _GRID_DAY_COL_RE = re.compile(
-    r"\b(dom|seg|ter|qua|qui|sex|s[aá]b)[a-zç.-]*\s+(\d{1,2})\b", re.IGNORECASE
+    r"\b(dom|seg|ter|qua|qui|sex|s[aá]b)[a-zç.-]*\s*(\d{1,2})\b", re.IGNORECASE
 )
 _GRID_EXPLICIT_TIME_RE = re.compile(
     r"(\d{1,2})(?:[:hH](\d{2}))?\s*(?:[-–—]|[àa]s?)\s*(\d{1,2})(?:[:hH](\d{2}))?"
@@ -1330,8 +1330,7 @@ def extract_schedule_from_document_text(
         "Se uma tabela de provas (P1/P2/P3/PS/Substitutiva) omitir a hora naquela linha, herde o horário "
         "de aula da disciplina em `operations` (o motor substitui automaticamente a aula naquele dia); "
         "se uma data isolada trouxer ano antigo de reaproveitamento num plano vigente, ajuste para o ano vigente. "
-        "Tolere pequenos ruídos óbvios de OCR ou Whisper (ex.: 'Soxta-foira' = 'Sexta-feira', "
-        "'Quarteira' = 'Quarta-feira'). "
+        "Tolere pequenos ruídos óbvios de transcrição de áudio ou OCR. "
         "Para modalidade: use `remoto` para aulas de portal online/EaD/atividades imersivas (`Imersiva`) "
         "e `presencial` nos demais casos. "
         f"{source_wording_rule}"
