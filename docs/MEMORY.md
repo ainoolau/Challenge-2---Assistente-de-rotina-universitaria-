@@ -90,6 +90,30 @@
   - **Busca Híbrida (Dense + BM25/Sparse + Cross-Encoder) — Formalmente Pós-MVP (`07/12/2026`):** o Vezo já opera Estágio 1 Dense 384d + Estágio 2 Cross-Encoder `α=0,50` (`MRR = 0,9318`, `Hit@1 = 90,9%`); adicionar BM25/Sparse via Qdrant Hybrid Search + RRF antes do reranker (útil para códigos exatos como `ENE0289`, siglas de salas e datas `DD/MM`) foi formalmente registrado como evolução **Pós-MVP** para proteger o foco em recorrência determinística, OCR/tabelas e release final.
 - **Fechamento da Entrega End-to-End (`05/12/2026` — PRs `#116` e `#117`):** `develop` atualizada para `a21d998` e publicada na Azure Container Apps + Vercel com `smoke_e2e.py` `10/10 PASS` ao vivo; artefatos finais gerados e enviados para revisão da equipe (`Vezo_Demo_EndToEnd.mp4` — `03m08s`, 1080p, narração neural Thalita + tarjas + `-14 LUFS`, e `Entrega Vezo - EndToEnd.docx` enxuto com os 9 prints limpos).
 
+### `M-13` — Plano SDD da Reta Final & Specs Salvas para Continuidade (`07/12/2026`)
+- **Marcos oficiais padronizados:** **`11/12/2026`** (entrega/congelamento do MVP) · **`14/12/2026`** (apresentação final / banca).
+- **Decisões fechadas em `07/12/2026`:**
+  - Fluxo Git: 1 branch curta por fase saindo de `develop` com commits atômicos + PR com `ci-verde`.
+  - **Fase 1 (`chore/higiene-docs-ci` — concluída e mergeada em `develop` `ff78694`):** 4 suítes recentes ativadas no `ci.yml` (`test_blob_sync.py`, `test_fix_lgpd_uploads_persistence.py`, `test_multiplatform.py`, `test_recurrence.py`), legados removidos (`observacoes.md`, `src/ui/`, `streamlit`), `TASKS.md`/`MEMORY.md`/`README.md`/`ARCHITECTURE.md`/`PRD.md`/`deploy_mvp.md`/`AGENTS.md`/portal alinhados.
+  - **Fase 2 (`refactor/import-recurrence` — concluída):** gate determinístico pré-LLM `has_concrete_schedule_signals()` (bloqueia ementas com `60h`/`2026/2`/verbo *"ter"* sem chamar LLM; nunca bloqueia chat direto nem `user_instruction`); `RawExtractedRecurringRule` em `RawDocumentScheduleExtraction.recurring_rules` expandido deterministicamente via `src/api/recurrence.py` (`validate_rule_against_sleep` + `expand_rules_in_horizon`) em operações `add` auditadas (**Opção A** — zero quebra no frontend/SQLite; provas substituem aulas no mesmo slot).
+  - **Busca Híbrida (Dense + BM25/Sparse + RRF):** formalmente **adiada para Pós-MVP** (`TASKS.md#P2-06`).
+- **Specs prontas para retomada (Fases 3, 4 e 5):**
+  1. **Fase 3 — `feat/ocr-tables-spike` (`pymupdf.find_tables()` + Spike A/B `RapidOCR latin` vs. Tesseract):**
+     - **Parte A (entrega direta, 0 MB extra):** ativar `pagina.find_tables()` em `src/data_pipeline/extractors.py::extrair_paginas_pdf()` para PDFs digitais tabulares (renderizando tabelas em Markdown `| col1 | col2 |` + texto fora das caixas de tabela, sem duplicar conteúdo), com testes unitários em PDF tabular sintético.
+     - **Parte B (spike A/B isolado antes de trocar produção):** criar script `scripts/benchmark_ocr_ab.py` (sem versionar `.onnx` no Git!) comparando nas **7 imagens reais de `data/samples/`** (`grade_aluno_02/03/05/06/08`, `calendario_academico_03`, `comunicado_monitoria_05`, `edital_pibic_04`) e eventuais prints de QA:
+       - **Motor A (baseline):** Tesseract atual + `_extrair_tabelas_grade_imagem()`.
+       - **Motor B (candidato):** `rapidocr-onnxruntime` com modelo de reconhecimento **`latin`** (obrigatório para acentos PT-BR: `ç`, `ã`, `é`, `á`, `ô`; evitar modelo padrão `ch`) + reconstrução geométrica de linhas/colunas por *bounding boxes* `(x, y)` (cobrindo tabelas **com e sem bordas pretas**).
+     - **Critérios de decisão (Go/No-Go para Fase 4):** acentos PT-BR preservados, qualidade em banners coloridos e tabelas sem borda, gate anti-foto-sem-texto mantido, latência CPU por imagem, pico de RAM extra (deve caber com folga nos `4 GiB` do Azure Container Apps) e impacto em `Hit@1`/`MRR`.
+  2. **Fase 4 — `feat/ocr-migration` (condicional à aprovação da Fase 3):**
+     - Substituir o caminho principal de `extrair_texto_imagem()` (e fallback OCR de PDF escaneado) pelo motor vencedor; remover remendos específicos do Tesseract (`_PRESERVED_LOW_CONF_OCR_TOKEN_RE`, tolerância `'Soxta-foira'`/`'Quarteira'` e visão computacional frágil de bordas pretas se superada pela reconstrução `(x, y)`).
+     - Manter contrato tabular compatível com `_try_extract_structured_grid_operations()` em `document_import.py` e `dividir_texto()` em `ingestion.py`.
+     - Atualizar `Dockerfile` (`PRELOAD_MODELS=true` baixando o modelo `latin` no build — nunca commitar `.onnx`), `requirements.txt` e testes; revalidar `25/25` em `data/samples/`, `Hit@1`/`MRR` e `ci-verde`.
+  3. **Fase 5 — Fechamento & Release (`develop → main` até `11/12/2026` · Apresentação `14/12/2026`):**
+     - Verificação completa local: `ruff`, `mypy`, todas as 17 suítes `pytest`, `frontend` (`npm run lint && npm run typecheck && npm run build`) e `mkdocs build --strict`.
+     - Abrir e aprovar PR de release `develop → main` (hoje 160+ commits à frente de `main`), confirmar `docker-publish.yml` + deploy no Azure Container Apps + proxy Vercel (`scripts/smoke_e2e.py --api-only --api-url https://vezo-iota.vercel.app/api` `10/10 PASS` + `db_persistent: true`).
+     - Poda opcional das ~30 branches locais/remotas já mergeadas em `develop` (preservando apenas `main`, `develop` e, se desejado, a histórica `feature/task-06-embedding-domain-adaptation`).
+     - Checklist de apresentação final (`14/12/2026`, `#85`): aquecer `/api/health` 2 min antes, testar QR Code multiplataforma + upload/extração + chat com abstenção `GS-12` + `.ics` + plano B Docker local.
+
 ---
 
 ## 2. Armadilhas Operacionais e Contratos Críticos
