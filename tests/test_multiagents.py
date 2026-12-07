@@ -681,3 +681,117 @@ def test_anti_hallucination_conflicting_sources_keep_only_existing_refs_and_gaps
         assert set(claim.source_ids) <= existing_ids
     assert any("datas diferentes" in lim for lim in result.proposal.limitations)
     assert "Limitações:" in result.final_answer
+
+
+def test_reference_time_propagated_to_all_three_agents():
+    from datetime import datetime
+
+    seen_payloads: dict[str, dict] = {}
+
+    class CapturingLLM(SimulatedLLM):
+        def complete(self, role, instructions, data, output):
+            seen_payloads[role] = dict(data)
+            return super().complete(role, instructions, data, output)
+
+    req = demo_request("documental").model_copy(
+        update={
+            "reference_time": datetime.fromisoformat("2026-12-07T15:40:00-03:00"),
+            "timezone": "America/Sao_Paulo",
+        }
+    )
+    result = runner(llm=CapturingLLM()).run(req)
+    assert result.status == "completed"
+    expected = "Segunda-feira, 07/12/2026 15:40 (America/Sao_Paulo)"
+    for role in ("research", "analysis", "validation"):
+        assert seen_payloads[role].get("current_datetime") == expected
+
+
+def test_private_retriever_includes_schedule_mirror_without_weakening_guardrail(
+    monkeypatch,
+):
+    from src.agents.research_agent import QdrantRetriever
+    from src.data_pipeline import retrieval
+    from src.data_pipeline.retrieval import SearchHit
+
+    def fake_search(
+        client,
+        model,
+        query,
+        top_k=3,
+        collection="rotina_estudante_multimodal",
+        user_id=None,
+        *,
+        source=None,
+        **kwargs,
+    ):
+        if "medicina" in query.casefold():
+            return [
+                SearchHit(
+                    score=0.22,
+                    source="PlanoEnsino_2026_2.pdf",
+                    text="Tabela de agosto.",
+                    task_type="texto",
+                    chunk_index=0,
+                )
+            ]
+        if source == "minha_agenda_vezo.txt":
+            return [
+                SearchHit(
+                    score=0.46,
+                    source="minha_agenda_vezo.txt",
+                    text="Próximos Compromissos: Terça-feira 08/12/2026 10:00-11:50 ENE0289 - Circuitos Polifásicos.",
+                    task_type="texto",
+                    chunk_index=0,
+                )
+            ]
+        return [
+            SearchHit(
+                score=0.68,
+                source="PlanoEnsino_2026_2.pdf",
+                text="| 18/ago | terça-feira | 3 | Circuitos Polifásicos |",
+                task_type="texto",
+                chunk_index=10,
+            ),
+            SearchHit(
+                score=0.64,
+                source="PlanoEnsino_2026_2.pdf",
+                text="Local e Horário: FT BT-25/15, Terça-Feira e Quinta-Feira das 10h às 11h50min.",
+                task_type="texto",
+                chunk_index=0,
+            ),
+            SearchHit(
+                score=0.61,
+                source="PlanoEnsino_2026_2.pdf",
+                text="| 20/ago | quinta-feira | 4 | Circuitos trifásicos |",
+                task_type="texto",
+                chunk_index=11,
+            ),
+        ]
+
+    monkeypatch.setattr(retrieval, "search", fake_search)
+
+    retriever = object.__new__(QdrantRetriever)
+    retriever.collection = "vezo_user_private"
+    retriever.user_id = "sess-123"
+    retriever.client = type(
+        "FakeClient", (), {"collection_exists": lambda self, _c: True}
+    )()
+    retriever.model = object()
+    retriever.reranker = None
+    retriever.reranker_enabled = False
+    retriever.candidate_k = 10
+    retriever.fusion_alpha = 0.50
+    retriever.recommended_threshold = 0.50
+
+    # Consulta em domínio: PDF domina Top-3, mas minha_agenda_vezo.txt entra preservado.
+    in_domain = retriever.retrieve(
+        "Quando é minha próxima aula de Circuitos Polifásicos?"
+    )
+    assert len(in_domain) == 3
+    assert any(c.source == "minha_agenda_vezo.txt" for c in in_domain)
+
+    # Consulta fora de domínio (< threshold): nunca injeta agenda para burlar guardrail.
+    out_domain = retriever.retrieve("Qual a nota de corte de Medicina na UnB?")
+    assert len(out_domain) == 1
+    assert out_domain[0].source != "minha_agenda_vezo.txt"
+    assert out_domain[0].score < 0.50

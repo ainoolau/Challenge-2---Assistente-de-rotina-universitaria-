@@ -72,11 +72,20 @@ class MultiAgentOrchestrator:
             return value
 
         try:
+            ref_time = (
+                request.format_reference_time()
+                if hasattr(request, "format_reference_time")
+                else None
+            )
             retrieval = step(
                 "research",
                 0,
                 {"question": request.question},
-                lambda: self.research.execute(request.question),
+                lambda: (
+                    self.research.execute(request.question, reference_time=ref_time)
+                    if ref_time is not None
+                    else self.research.execute(request.question)
+                ),
             )
             if not retrieval.abstained:
                 corrections = []

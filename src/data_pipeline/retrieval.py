@@ -171,6 +171,7 @@ def search(
     collection: str = DEFAULT_COLLECTION,
     user_id: str | None = None,
     *,
+    source: str | None = None,
     reranker: CrossEncoderLike | None = None,
     candidate_k: int = 10,
     fusion_alpha: float = 0.50,
@@ -187,9 +188,10 @@ def search(
     ]
     from qdrant_client import models
 
-    query_filter = (
-        models.Filter(
-            must=[
+    must_conditions: list[Any] = []
+    if user_id is not None:
+        must_conditions.extend(
+            [
                 models.FieldCondition(
                     key="user_id", match=models.MatchValue(value=user_id)
                 ),
@@ -198,9 +200,11 @@ def search(
                 ),
             ]
         )
-        if user_id is not None
-        else None
-    )
+    if source is not None:
+        must_conditions.append(
+            models.FieldCondition(key="source", match=models.MatchValue(value=source))
+        )
+    query_filter = models.Filter(must=must_conditions) if must_conditions else None
     fetch_limit = max(top_k, candidate_k) if reranker is not None else top_k
     response = client.query_points(
         collection_name=collection,
