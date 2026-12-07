@@ -114,6 +114,17 @@
      - Poda opcional das ~30 branches locais/remotas já mergeadas em `develop` (preservando apenas `main`, `develop` e, se desejado, a histórica `feature/task-06-embedding-domain-adaptation`).
      - Checklist de apresentação final (`14/12/2026`, `#85`): aquecer `/api/health` 2 min antes, testar QR Code multiplataforma + upload/extração + chat com abstenção `GS-12` + `.ics` + plano B Docker local.
 
+### `M-14` — Fechamento da Fase 3 (`RF-03`): `pymupdf.find_tables()` + Decisão GO no Spike A/B RapidOCR (`07/12/2026`)
+- **Parte A (entregue em produção na `feat/ocr-tables-spike`):** `src/data_pipeline/extractors.py::extrair_paginas_pdf()` agora detecta tabelas em PDFs digitais via `pagina.find_tables()`, extraindo células com `pagina.get_text("text", clip=Rect(cell))` (evitando a perda de espaços de `table.extract()`), podando colunas vazias e filtrando texto fora das tabelas no nível de linha (`get_text("dict")`, sobreposição `< 50%`). Validado nos 8 PDFs reais de `data/samples/` com `0` palavras perdidas e zero regressão em PDFs sem tabela; coberto por testes sintéticos em `tests/test_fix_lgpd_uploads_persistence.py`.
+- **Parte B (Spike A/B em `scripts/benchmark_ocr_ab.py` → `reports/relatorio_spike_ocr_ab_fase3.md`):**
+  - **Candidato:** `rapidocr` (`3.10.0`) sobre `onnxruntime` com `Rec.lang_type=LangRec.LATIN`, `Rec.ocr_version=OCRVersion.PPOCRV5`, `Rec.model_type=ModelType.MOBILE` (`latin_PP-OCRv5_rec_mobile.onnx`, `7,54 MB`) + reconstrutor geométrico `(x, y)` (cards lado a lado, tabelas com/sem bordas e linhas visuais).
+  - **Resultados (8 imagens reais + foto sintética sem texto + 25 docs em Qdrant `:memory:`):**
+    - Acentos PT-BR: `180 → 207` (`+15%`); dias da semana: `6 → 12` (corrompidos `2 → 0`, eliminando `Soxta-foira`); horários `HH:MM`: `83 → 89`; linhas Markdown em tabelas sem borda: `0 → 63`; gate anti-foto-sem-texto `PASS` em ambos.
+    - Latência CPU média/p95: `1705 ms / 2732 ms` (vs. `780 ms / 1101 ms` no Tesseract); cold start `998 ms`; RAM RSS isolada `59,6 MB` após carga / `123,7 MB` pós-lote / `451,5 MB` pico transitório (folga ampla nos `4096 MB` do Azure Container Apps).
+    - Retrieval: Golden Set mantido sem regressão (`GS-12` 100% bloqueada com margem maior `+0,0526` vs `+0,0456`) e salto expressivo no `EVAL_DATASET` (`Hit@1: 54,5% → 72,7%`, `MRR: 0,6515 → 0,8030` no bi-encoder; `Hit@1: 63,6% → 72,7%`, `Hit@3: 63,6% → 81,8%`, `MRR: 0,6818 → 0,7955` no reranker).
+  - **Decisão Go/No-Go:** **GO** para a Fase 4 (`RF-04`, `feat/ocr-migration`).
+  - **Armadilha operacional para a Fase 4 (`Dockerfile`):** o `rapidocr` salva `.onnx` por padrão em `site-packages/rapidocr/models/` (read-only para `USER vezo`); pré-baixar os modelos **antes** de `USER vezo` ou direcionar o cache para `/app/.cache/rapidocr` com `chown vezo:vezo` (nunca commitar `.onnx` no Git).
+
 ---
 
 ## 2. Armadilhas Operacionais e Contratos Críticos
