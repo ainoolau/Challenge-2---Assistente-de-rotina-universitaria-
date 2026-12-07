@@ -1,7 +1,7 @@
 # AGENTS.md — Guia de Arquitetura, Stack e Operação do Projeto Vezo
 
 > **Projeto:** Vezo — Assistente de Rotina e Gestão de Tempo Universitária (`assistente-rotina-academica` v0.1.0)
-> **Escopo:** Assistente inteligente para universitários em multijornada (aulas, trabalho/residência, estágios, projetos e estudo autônomo). Entrega final do MVP: `11/12/2026`.
+> **Escopo:** Assistente inteligente para universitários em multijornada (aulas, trabalho/residência, estágios, projetos e estudo autônomo). **Entrega/congelamento do MVP:** `11/12/2026` · **Apresentação final:** `14/12/2026`.
 > **Branches principais:** `develop` (integração ativa) e `main` (release).
 > **Documentação viva (fonte de verdade):** `docs/PRD.md` (produto), `docs/ARCHITECTURE.md` (arquitetura ponta a ponta), `docs/DESIGN.md` (UX/PWA/tokens visuais), `docs/TASKS.md` (roadmap priorizado) e `docs/MEMORY.md` (decisões e lições aprendidas).
 
@@ -9,12 +9,12 @@
 
 ## 1. Arquitetura Geral
 
-O repositório combina três pilares já implementados no backend e uma frente de produto/observabilidade em consolidação rumo à entrega de `11/12/2026`:
+O repositório combina quatro pilares integrados em produção (Vercel + Azure Container Apps + Qdrant Cloud) rumo ao congelamento de `11/12/2026` e apresentação em `14/12/2026`:
 
-1. **Pipeline de Dados & Retrieval Multimodal (`src/data_pipeline/`)**: extração de texto de PDFs (digitais e escaneados), imagens (OCR), áudios (STT) e documentos Word/TXT; fatiamento em chunks; geração de embeddings multilíngues (384d) e indexação/busca por similaridade de cosseno no **Qdrant** (evoluindo para chunking estrutural, Contextual Retrieval e reranking).
+1. **Pipeline de Dados & Retrieval Multimodal (`src/data_pipeline/`)**: extração de texto de PDFs (digitais e escaneados), imagens (OCR), áudios (STT) e documentos Word/TXT; sanitização PII (`sanitizer.py`), chunking estrutural + Contextual Retrieval (`INGESTION_VERSION = "3.0.2"`, `MAX_EMBEDDING_TOKENS = 128`); geração de embeddings multilíngues (384d), busca no **Qdrant** e **Reranking em 2 etapas** (`Cross-Encoder mmarco-mMiniLMv2-L12-H384-v1`, `alpha=0.50`, limiar `0.24` via `VEZO_ENABLE_RERANKER=true`).
 2. **Benchmark Comparativo LLM vs. RAG (`scripts/scenarios/`, `tests/benchmark_*`)**: avaliação padronizada sobre o **Golden Set oficial** (`GS-01` a `GS-12`: 11 perguntas factuais multimodais + 1 fora de domínio) validada por JSON Schema Draft 2020-12 (`contract_version: 1.0.0`).
-3. **Sistema Multiagentes + Motor Determinístico de Agenda (`src/agents/`, `scripts/demo_multiagents.py`)**: orquestração determinística em Python coordenando três papéis especializados (`ResearchAgent`, `AnalysisPlanningAgent`, `ValidationAgent`) com contratos **Pydantic v2** estritos, gate pré-LLM, até 1 rodada de correção e alocação algorítmica de horários sem efeitos colaterais.
-4. **Camadas do MVP em Construção (`src/api/`, `src/mlops/`, `frontend/`)**: API **FastAPI** com sessões persistentes, observabilidade via **MLflow** e **PWA responsivo** em **Next.js / React + Tailwind CSS + shadcn/ui** (dashboard Hoje/Semana/Mês, visualizador de cenário/conflitos e chat integrado; sem estética *vibe coding* e com paleta em tokens semânticos desacoplados).
+3. **Sistema Multiagentes + Motor Determinístico de Agenda (`src/core/`, `src/agents/`, `scripts/demo_multiagents.py`)**: orquestração determinística em Python coordenando três papéis especializados (`ResearchAgent`, `AnalysisPlanningAgent`, `ValidationAgent`) com contratos **Pydantic v2** estritos, gate pré-LLM, até 1 rodada de correção e alocação algorítmica de horários sem efeitos colaterais.
+4. **Camadas de Produto & Observabilidade (`src/api/`, `src/mlops/`, `frontend/`)**: API **FastAPI** com SQLite + **Azure Blob Snapshot Sync**, recorrência semanal real (`recurrence.py`), pareamento multiplataforma via QR Code (zero PII), RAG privado por sessão, exportação `.ics`, observabilidade via **MLflow** (`src/mlops/tracker.py`) e **PWA responsivo** em **Next.js / React + Tailwind CSS + shadcn/ui** com paleta oficial 60-30-10 e Dark Mode.
 
 ### Fluxo Multiagentes
 
@@ -49,8 +49,10 @@ flowchart TD
 | `src/agents/validation_agent.py` | Validação em 2 níveis: estrutural/invariantes em código (citações, `render_claims`, `audit_plan`; reprova sem chamar LLM) + auditoria semântica via LLM. |
 | `src/agents/orchestrator.py` | `MultiAgentOrchestrator`: executa o pipeline com no máximo 1 correção (máx. 6 chamadas LLM), sanitiza exceções (sem vazar corpo HTTP ou chaves) e produz `AgentRunResult` + trace completo. |
 | `src/agents/demo.py` | 4 cenários fictícios (`documental`, `planejamento`, `fora_dominio`, `correcao`) e doubles offline (`SimulatedRetriever`, `SimulatedLLM`). |
-| `src/api/`, `src/mlops/`, `src/ui/` | Pacotes reservados (`__init__.py` vazios): `src/api/` (FastAPI + sessões persistentes) e `src/mlops/` (MLflow tracking) são P0 do MVP; `src/ui/` é legado Python (a UI oficial alvo é o PWA em `frontend/`). |
-| `frontend/` *(planejado)* | PWA responsivo alvo em **Next.js / React + Tailwind CSS + shadcn/ui** (Dashboard Hoje/Semana/Mês, visualizador de cenário/conflitos e chat assistente integrado). |
+| `src/api/` | API FastAPI completa: `main.py`, `storage.py` (SQLite), `blob_sync.py` (Azure Blob Snapshot Sync), `recurrence.py` (recorrência semanal real), `schedule_sync.py`, `document_import.py`, `ics_export.py`, `dependencies.py` e `schemas.py`. |
+| `src/core/` | Núcleo determinístico compartilhado (`planning.py` e `schemas.py`): buffers, `free_windows`, `plan`, `rebalance`, `audit_plan` e `audit_rebalance`. |
+| `src/mlops/` | Rastreamento MLflow sanitizado (`tracker.py`) para retrieval, benchmark e execuções multiagentes. |
+| `frontend/` | PWA oficial em **Next.js / React + Tailwind CSS + shadcn/ui** (paleta oficial 60-30-10 em `tokens.css`, Dark Mode, Dashboard Hoje/Semana/Mês `DOM–SAB`, Chat integrado, upload/áudio e pareamento QR Code `/conectar`). |
 | `scripts/demo_multiagents.py` | CLI do sistema multiagentes (`--mode simulated\|live`, `--scenario`, `--request`, `--min-call-interval 15`, grava traces em `reports/multiagents/`). |
 | `scripts/demo_retrieval.py` | Demo interativa/CLI de recuperação semântica no Qdrant (`localhost:6333`). |
 | `scripts/evaluate_rag.py` | Benchmark formal de retrieval da Sprint 2 (12 queries; exporta `reports/evaluation_summary.json`). |
@@ -81,14 +83,14 @@ flowchart TD
 
 ### Dependências Python
 
-- **Declaradas em `pyproject.toml`:** `pydantic>=2.6.0`, `jsonschema>=4.18.0`, `qdrant-client>=1.8.0`, `sentence-transformers>=2.5.0`, `langchain-text-splitters>=0.0.1`, `pytesseract>=0.3.10`, `Pillow>=10.2.0`, `openai-whisper>=20231117`, `fastapi>=0.110.0`, `uvicorn>=0.28.0`, `streamlit>=1.32.0`, `mlflow>=2.11.0`.
+- **Declaradas em `pyproject.toml`:** `pydantic>=2.6.0`, `jsonschema>=4.18.0`, `qdrant-client>=1.8.0`, `sentence-transformers>=2.5.0`, `langchain-text-splitters>=0.0.1`, `pytesseract>=0.3.10`, `Pillow>=10.2.0`, `openai-whisper>=20231117`, `fastapi>=0.110.0`, `uvicorn>=0.28.0`, `python-multipart>=0.0.9`, `PyMuPDF`, `python-docx`, `mlflow>=2.11.0`.
 - **Declaradas em `requirements.txt` (usadas na ingestão/testes):** `PyMuPDF`, `python-docx`, `python-dotenv`, `pytesseract`, `Pillow`, `openai-whisper`, `sentence-transformers`, `qdrant-client`, `pytest`, `jsonschema>=4.18.0`.
 - **Extras de desenvolvimento / CI:** `pytest>=8.0.0`, `pytest-mock`, `pytest-asyncio`, `ruff>=0.3.0`, `mypy`, `httpx>=0.27.0`.
 - **Observação:** Os scripts `scripts/scenarios/naive_rag.py` e `scripts/scenarios/guardrail_rag.py` importam o SDK `groq` (`pip install groq`), que não está listado em `pyproject.toml` nem em `requirements.txt`. Já `zero_shot.py` e `src/agents/llm.py` usam apenas `urllib.request`.
 
 ### Modelos de IA e Provedores
 
-- **Embeddings:** `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (384d). *(Nota: `.env.example` ainda referencia `all-MiniLM-L6-v2` de uma fase anterior; o código atual padronizou o modelo multilíngue.)*
+- **Embeddings:** `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (384d) + Cross-Encoder Reranker opcional `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1` (`VEZO_ENABLE_RERANKER=true`, `alpha=0.50`, limiar `0.24`).
 - **LLM (Benchmark e Multiagentes):** `openai/gpt-oss-20b` via **Groq** (`temperature=0`, `seed=42`, `max_completion_tokens=2048`, `reasoning_effort="low"`, `include_reasoning=False`). `zero_shot.py` também suporta **Ollama** local (`POST /api/chat`).
 - **STT / OCR:** `whisper` (`tiny`, `language="pt"`) e `tesseract` (`lang="por"`, `--psm 6`).
 
@@ -217,4 +219,4 @@ pytest -v
    - Sempre rodar `ruff check .`, `ruff format --check .`, `mypy src --ignore-missing-imports --no-warn-return-any` e a suíte `pytest` relevante antes de finalizar alterações em código Python.
 6. **Alinhamento com Memória Técnica e Design do PWA**:
    - Consultar `docs/MEMORY.md` antes de alterar embeddings, chunking, limites de tokens (`2048`) ou pacing Groq (`15s`).
-   - No frontend PWA (`frontend/`), seguir `docs/DESIGN.md`: usar **Tailwind + shadcn/ui** com **tokens semânticos CSS** (paleta oficial ainda em definição pela equipe) e evitar estética genérica de *vibe coding* (gradientes roxo-para-azul, bolhas decorativas).
+   - No frontend PWA (`frontend/`), seguir `docs/DESIGN.md`: usar **Tailwind + shadcn/ui** com os **tokens semânticos CSS** da paleta oficial 60-30-10 (`frontend/src/styles/tokens.css`) e evitar estética genérica de *vibe coding* (gradientes roxo-para-azul, bolhas decorativas).

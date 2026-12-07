@@ -1,6 +1,6 @@
 # Jornada do Projeto — Como Construímos o Vezo
 
-Esta página conta a história real de engenharia do **Vezo** da Sprint 1 até a entrega final (`11/12/2026`). Em vez de mostrar apenas o resultado pronto, registramos **cada problema enfrentado, o que medimos e por que tomamos cada decisão**.
+Esta página conta a história real de engenharia do **Vezo** da Sprint 1 até a entrega final (`11/12/2026`, com apresentação em `14/12/2026`). Em vez de mostrar apenas o resultado pronto, registramos **cada problema enfrentado, o que medimos e por que tomamos cada decisão**.
 
 ---
 
@@ -13,7 +13,7 @@ flowchart TD
     M1["Evolução do RAG (#80 e #84)<br/>Chunking Estrutural + Contextual Retrieval + Reranking → MRR 0,9318"]
     MA["Sistema Multiagentes + Motor Determinístico<br/>3 agentes Pydantic · Sono protegido · Confirmação obrigatória"]
     MVP["MVP Integrado (API + MLOps + PWA)<br/>FastAPI · SQLite · MLflow · RAG Privado · Áudio · Paleta 60-30-10 · .ics"]
-    DEP["Documentação & Deploy Público<br/>Portal MkDocs Pages · Vercel PWA · HF Spaces Docker · Qdrant Cloud"]
+    DEP["Documentação & Deploy Público<br/>Portal MkDocs Pages · Vercel PWA · Azure Container Apps (4 GiB) · Qdrant Cloud"]
 
     S2 --> S3 --> M1 --> MA --> MVP --> DEP
 ```

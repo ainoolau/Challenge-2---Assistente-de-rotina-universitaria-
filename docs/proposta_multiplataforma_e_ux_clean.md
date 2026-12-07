@@ -1,6 +1,7 @@
 # Proposta Pós-QA — Acesso Multiplataforma & Despoluição Visual do PWA (Vezo)
 
-> **Data:** `02/12/2026` · **Entrega final do MVP:** `11/12/2026`
+> **Data:** `02/12/2026` · **Entrega do MVP:** `11/12/2026` · **Apresentação final:** `14/12/2026`
+> **Status:** **Decisão tomada e implementada em `M-11` (`03/12/2026`, PR `#113`)** — adotada a **Opção A** (QR Code SVG local + código curto 5 min, zero PII) e concluídos os 7 focos de despoluição visual (`UX-01..UX-05`) + Dark Mode + auditoria `web-design-guidelines`/`frontend-design`. Mantido como registro histórico da especificação.
 > **Contexto:** Documento de estudo e especificação preliminar criado após feedback presencial dos mentores na banca/mesa e consolidação do pacote de fixes de UX/LGPD/uploads/persistência (`PR #112`, mergeado em `develop`).
 > **Objetivo:** Servir de base pronta para revisão em casa e debate técnico na próxima sessão (junto aos achados do QA externo).
 

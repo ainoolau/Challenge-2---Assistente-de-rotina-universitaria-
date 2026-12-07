@@ -7,11 +7,11 @@ Assistente inteligente para universitários em multijornada (aulas, residência/
 ## Stack Principal
 
 - **Linguagem & Runtime:** Python `3.11.x` (`>=3.11,<3.12`)
-- **Backend & APIs:** FastAPI + Pydantic v2 + SQLite persistente (`src/api/`)
+- **Backend & APIs:** FastAPI + Pydantic v2 + SQLite persistente + Azure Blob Snapshot Sync (`src/api/`)
 - **Banco Vetorial & MLOps:** Qdrant `v1.12.1` + MLflow `v2.19.0` (`infra/docker-compose.yml`)
-- **Processamento Multimodal:** Sentence-Transformers (`paraphrase-multilingual-MiniLM-L12-v2`, 384d `COSINE`), Whisper local (`tiny`, `pt`), PyMuPDF e Tesseract OCR (`por`, `--psm 6`)
-- **Frontend PWA (em construção):** Next.js / React + Tailwind CSS + shadcn/ui (`frontend/`)
-- **Qualidade & CI:** Pytest, Ruff, MyPy e guardrails LGPD
+- **Processamento Multimodal:** Sentence-Transformers (`paraphrase-multilingual-MiniLM-L12-v2`, 384d `COSINE`) + Cross-Encoder Reranker (`mmarco-mMiniLMv2-L12-H384-v1`), Whisper local (`tiny`, `pt`), PyMuPDF e Tesseract OCR (`por`)
+- **Frontend PWA:** Next.js / React + Tailwind CSS + shadcn/ui (`frontend/`, paleta oficial 60-30-10, Dark Mode e pareamento multiplataforma via QR Code)
+- **Qualidade & CI:** Pytest, Ruff, MyPy e guardrails LGPD (`.github/workflows/ci.yml`)
 
 ---
 
@@ -44,7 +44,7 @@ Serviços disponíveis após os healthchecks ficarem verdes (`docker compose -f 
 | **API FastAPI (Vezo)** | `http://localhost:8000` (Swagger em `/docs`) | Sessões persistentes, CRUD `/schedule`, otimização/rebalanceamento e `/chat/query` |
 | **Qdrant** | `http://localhost:6333` (UI em `/dashboard`) | Base vetorial multimodal (`rotina_estudante_multimodal`, 384d `COSINE`) |
 | **MLflow** | `http://localhost:5000` | Rastreamento de experimentos de retrieval, benchmark e multiagentes |
-| **Frontend PWA** *(quando inicializado)* | `http://localhost:3000` | Consome a API via `NEXT_PUBLIC_API_URL=http://localhost:8000` (CORS já liberado) |
+| **Frontend PWA** | `http://localhost:3000` | Consome a API via `NEXT_PUBLIC_API_URL=http://localhost:8000` (CORS já liberado) |
 
 ### 3. Popule a base vetorial multimodal (primeira execução)
 

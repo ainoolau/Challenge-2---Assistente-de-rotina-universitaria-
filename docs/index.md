@@ -13,7 +13,7 @@ Assistente inteligente de rotina e gestão de tempo universitária para estudant
   <span class="vezo-pill vezo-pill--lime">Challenge 2 · Residência em IA</span>
   <span class="vezo-pill vezo-pill--outline">UnB · Instituto Eldorado · Softex</span>
   <span class="vezo-pill vezo-pill--outline">Big Idea: Qualidade de Vida</span>
-  <span class="vezo-pill vezo-pill--outline">MVP · Entrega 11/12/2026</span>
+  <span class="vezo-pill vezo-pill--outline">MVP · Entrega 11/12 · Apresentação 14/12/2026</span>
 </div>
 
 </div>
