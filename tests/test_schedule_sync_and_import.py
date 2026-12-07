@@ -1287,3 +1287,202 @@ def test_ocr_preserves_low_confidence_weekday_tokens(monkeypatch: Any) -> None:
     )
     assert "Quarta-feira" in text
     assert extractors._ocr_passa_gate(valid_words, alnum_chars, mean_conf, alnum_ratio)
+
+
+def test_anti_syllabus_gate_blocks_curriculum_without_calling_llm() -> None:
+    """Ementas/grades curriculares sem horário ou data concreta retornam vazio com 0 LLM."""
+    from src.api.document_import import (
+        RawDocumentScheduleExtraction,
+        extract_schedule_from_document_text,
+        has_concrete_schedule_signals,
+    )
+
+    ementa_texto = (
+        "UNIVERSIDADE DE BRASÍLIA — PLANO DE EMENTA\n"
+        "Disciplina: Engenharia de Software (Código ENE0289)\n"
+        "Semestre: 2026/2 | Carga Horária: 60h (4 créditos)\n"
+        "Pré-requisito: O aluno deve ter cursado Algoritmos.\n"
+        "Critério de avaliação: P1 (40%), P2 (40%), Projeto (20%).\n"
+        "Bibliografia básica: Pressman, Sommerville."
+    )
+    assert has_concrete_schedule_signals(ementa_texto) is False
+    assert has_concrete_schedule_signals("Aulas Terça e Quinta das 19:00 às 20:40")
+    assert has_concrete_schedule_signals("Calendário de provas: P1 15/12, PS 18/12")
+    assert has_concrete_schedule_signals("Aviso: não haverá aula na sexta-feira.")
+    assert has_concrete_schedule_signals("| SP | SEG 07 | TER 08 |\n| MANHÃ | ANA |")
+
+    class _ExplodingLLM:
+        def complete(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("Gate anti-ementa deveria evitar chamada ao LLM")
+
+    prefs = SessionPreferences(timezone="America/Sao_Paulo")
+    now = datetime(2026, 12, 7, 10, 0, tzinfo=BRT)
+    summary, ops, warnings = extract_schedule_from_document_text(
+        _ExplodingLLM(),  # type: ignore[arg-type]
+        filename="ementa_ene0289.pdf",
+        document_text=ementa_texto,
+        existing_items=[],
+        preferences=prefs,
+        now=now,
+    )
+    assert ops == []
+    assert warnings == []
+    assert "ementa" in summary.casefold()
+
+    # Mensagem direta do chat e documentos com user_instruction nunca são bloqueados.
+    calls: list[str] = []
+
+    class _CountingLLM:
+        def complete(self, role: str, *_args: Any, **_kwargs: Any) -> Any:
+            calls.append(role)
+            return RawDocumentScheduleExtraction(summary="Ok.", operations=[])
+
+    extract_schedule_from_document_text(
+        _CountingLLM(),  # type: ignore[arg-type]
+        filename="Mensagem no chat",
+        document_text="Remove minha aula de amanhã",
+        existing_items=[],
+        preferences=prefs,
+        now=now,
+    )
+    extract_schedule_from_document_text(
+        _CountingLLM(),  # type: ignore[arg-type]
+        filename="anotacao_livre.txt",
+        document_text=ementa_texto,
+        existing_items=[],
+        preferences=prefs,
+        now=now,
+        user_instruction="Extraia o que encontrar sobre o projeto",
+    )
+    assert len(calls) == 2
+
+
+def test_extract_schedule_expands_recurring_rules_via_recurrence_and_replaces_exam_slot() -> (
+    None
+):
+    """LLM retorna regra semanal compacta; Python expande via recurrence.py e prova substitui aula."""
+    from src.api.document_import import (
+        RawDocumentScheduleExtraction,
+        RawExtractedRecurringRule,
+        extract_schedule_from_document_text,
+    )
+
+    captured: dict[str, Any] = {}
+
+    class _CompactRuleLLM:
+        def complete(
+            self, role: str, instructions: str, payload: dict[str, Any], schema: Any
+        ):
+            captured["instructions"] = instructions
+            captured["payload"] = payload
+            return RawDocumentScheduleExtraction(
+                summary="Extraída disciplina recorrente Cálculo II e prova P2.",
+                recurring_rules=[
+                    RawExtractedRecurringRule(
+                        label="Cálculo II",
+                        reason="Aulas semanais de Terça e Quinta no plano de ensino",
+                        weekdays=["tue", "thu"],
+                        start_time="19:00",
+                        end_time="20:40",
+                        start_date="2026-08-10",
+                        until_date="2026-12-17",
+                        kind="class",
+                        fixed=True,
+                        modality="presencial",
+                    )
+                ],
+                operations=[
+                    RawExtractedOperation(
+                        action="add",
+                        reason="Prova P2 indicada no cronograma",
+                        label="Prova P2 — Cálculo II",
+                        start_iso="2026-12-15T19:00:00-03:00",
+                        end_iso="2026-12-15T20:40:00-03:00",
+                        kind="class",
+                        fixed=True,
+                        modality="presencial",
+                    )
+                ],
+            )
+
+    prefs = SessionPreferences(
+        timezone="America/Sao_Paulo",
+        sleep_start="23:00:00",
+        sleep_end="06:00:00",
+    )
+    # 2026-12-07 é segunda-feira.
+    now = datetime(2026, 12, 7, 10, 0, tzinfo=BRT)
+    summary, ops, warnings = extract_schedule_from_document_text(
+        _CompactRuleLLM(),  # type: ignore[arg-type]
+        filename="plano_calculo2.pdf",
+        document_text=(
+            "Disciplina: Cálculo II\n"
+            "Horário: Terça-feira e Quinta-feira das 19:00 às 20:40\n"
+            "Encerra: 17/12/2026\n"
+            "Prova P2: 15/12/2026"
+        ),
+        existing_items=[],
+        preferences=prefs,
+        now=now,
+    )
+    assert "Cálculo II" in summary
+    assert "dates_by_weekday" not in captured["payload"]
+    assert "recurring_rules" in captured["instructions"]
+
+    # Terças/Quintas de 07/12 até 17/12: 08/12 (Ter), 10/12 (Qui), 15/12 (Ter -> Prova P2), 17/12 (Qui)
+    assert len(ops) == 4
+    by_date = {
+        op.item.start.astimezone(BRT).date().isoformat(): op.item.label
+        for op in ops
+        if op.item is not None
+    }
+    assert by_date == {
+        "2026-12-08": "Cálculo II",
+        "2026-12-10": "Cálculo II",
+        "2026-12-15": "Prova P2 — Cálculo II",
+        "2026-12-17": "Cálculo II",
+    }
+    assert any("já há avaliação" in w for w in warnings)
+
+
+def test_expand_recurring_rules_blocks_sleep_and_expired_courses() -> None:
+    """Regras recorrentes que invadem sono protegido ou já encerraram são bloqueadas."""
+    from src.api.document_import import (
+        RawExtractedRecurringRule,
+        expand_extracted_recurring_rules,
+    )
+
+    prefs = SessionPreferences(
+        timezone="America/Sao_Paulo",
+        sleep_start="22:00:00",
+        sleep_end="06:00:00",
+    )
+    now = datetime(2026, 12, 7, 10, 0, tzinfo=BRT)
+    expanded, warnings = expand_extracted_recurring_rules(
+        [
+            RawExtractedRecurringRule(
+                label="Plantão Madrugada",
+                reason="Invade sono",
+                weekdays=["mon", "wed"],
+                start_time="22:30",
+                end_time="23:30",
+                kind="work",
+            ),
+            RawExtractedRecurringRule(
+                label="Minicurso Antigo",
+                reason="Já encerrou",
+                weekdays=["tue"],
+                start_time="14:00",
+                end_time="16:00",
+                until_date="2026-11-30",
+                kind="class",
+            ),
+        ],
+        preferences=prefs,
+        now=now,
+        horizon_days=14,
+    )
+    assert expanded == []
+    assert len(warnings) == 2
+    assert any("sono protegido" in w.casefold() for w in warnings)
+    assert any("já encerrou" in w.casefold() for w in warnings)
