@@ -141,8 +141,31 @@
      - **Dias flexíveis + fluxo de Metas/Otimização no topo (`recurrence-fields.tsx`, `step-commitments.tsx`, `schedule-item-dialog.tsx`, `goals-panel.tsx`, `dashboard-view.tsx`):** card de horários/modalidades flexíveis por dia destacado logo abaixo de `Início / Término` (no Onboarding, na criação `Toda semana` e agora também na **edição de `"Toda a série"`** via `PATCH /schedule/rules/{rule_id}` com `day_entries`); botão `+ Novo` unificado (`Data única | Toda semana | Meta de estudo`) + botão **`Planejar`** no topo abrindo o Drawer (`Sheet`) de **Metas & Otimização** (removendo o card enterrado no rodapé e fechando automaticamente o Drawer ao gerar proposta no topo).
      - **Micro-polimento UX (`web-design-guidelines`):** `transition-all` substituído por propriedades explícitas em `frontend/src/components/ui/badge.tsx:7`.
 - **Próximo passo (`P0` — Fase 5 `RF-05` + Preparação da Banca `14/12`, planejado para Quarta/Quinta `09–10/12` antes do congelamento de Sexta `11/12`):**
-  - Testes em grupo sobre a `develop` publicada, gravação do vídeo de demonstração, refinamento dos slides (`vezo_pitch.pdf` com `frontend-slides`), roteiro completo + guia de perguntas/respostas da banca para a equipe (ausência do autor no dia `14/12`).
-  - Verificação completa (`ruff`, `mypy`, `pytest`, `frontend lint/typecheck/build`, `mkdocs build --strict`), PR e merge de release **`develop → main`**, confirmação `smoke_e2e.py` `10/10 PASS` ao vivo e poda opcional das branches antigas já mergeadas.
+  - Testes em grupo sobre a `develop` publicada seguindo [`docs/manual_testes_qa.md`](manual_testes_qa.md), gravação do vídeo demo para a Mahiaara e refinamento dos slides (`vezo_pitch.pdf` via `frontend-slides`) + preparação da equipe seguindo [`docs/guia_apresentacao_banca.md`](guia_apresentacao_banca.md).
+  - Board do GitHub (Project #3) atualizado em `08/12/2026`: `#83` e `#43` fechadas e movidas para **`Done`** (`64/68` itens concluídos); `#44`, `#85` e `#33` em **`In progress`**; `#16` preservada em **`Backlog`** (referência histórica pós-MVP `M-04`).
+
+### `M-16` — Protocolo de Congelamento & Release `main` (`CONGELAR-VEZO-MAIN`) (`08/12/2026`)
+> **Palavra-chave de ativação:** **`CONGELAR-VEZO-MAIN`** — basta citar essa chave após concluir o QA em grupo de quarta-feira (`docs/manual_testes_qa.md`) e eventuais micro-fixes para executar o congelamento oficial do MVP (`11/12/2026`) em ordem segura.
+
+- **Checklist obrigatório ao ativar `CONGELAR-VEZO-MAIN`:**
+  1. **Verificação completa pré-release (em `develop` limpa):**
+     - `ruff check .` e `ruff format --check .`
+     - `mypy src --ignore-missing-imports --no-warn-return-any`
+     - Suítes `pytest` (local + confirmar `Backend / unit-tests` no CI)
+     - `frontend`: `npm run lint && npm run typecheck && npm run build`
+     - `mkdocs build --strict` e Guardrails LGPD/binários (`check_pr.py`)
+  2. **PR & Merge de Release (`develop → main`):**
+     - Abrir PR `develop → main` (consolidando todos os commits do MVP), aguardar **`24/24` checks verdes (`ci-verde`)** e executar merge com `--merge`.
+     - Atualizar `main` local (`git checkout main && git pull origin main`).
+  3. **Migração da Produção para `main` (Vercel + Azure Container Apps):**
+     - **Vercel (`vezo`):** em *Settings → Environments → Production → Branch Tracking*, trocar o rastreamento de produção de `develop` para **`main`** e confirmar deploy pronto em `https://vezo-iota.vercel.app/`.
+     - **Azure Container Apps (`vezo-api` / `rg-vezo-mvp`):** confirmar se o `docker-publish.yml` na `main` gerou nova imagem (se houve alteração em backend desde `0e6c6f0`, atualizar revisão via `az containerapp update --name vezo-api --resource-group rg-vezo-mvp --image ghcr.io/ainoolau/vezo-api:<sha-main>`; se não houve alteração em backend, a revisão `0e6c6f0` já está em paridade exata).
+     - Validar `GET https://vezo-iota.vercel.app/api/health` (`db_ok=true`, `db_persistent=true`, `qdrant_ok=true`, `llm_configured=true`) e rodar `.\.venv\Scripts\python.exe scripts/smoke_e2e.py --api-only --api-url https://vezo-iota.vercel.app/api` → **`10/10 [PASS]`**.
+  4. **Fechamento do Board, Docs e Higiene Pós-Release:**
+     - Marcar `RF-05` como `[x]` em `docs/TASKS.md`.
+     - Fechar as issues finais **`#44`**, **`#85`** e **`#33`** no GitHub e movê-las para **`Done`** no Project #3 (mantendo apenas `#16` histórica em `Backlog`).
+     - Poda opcional das branches antigas já mergeadas (preservando `main`, `develop` e, se desejado, `feature/task-06-embedding-domain-adaptation`).
+     - Entregar checklist final de 10 minutos pré-banca (`docs/guia_apresentacao_banca.md`) para a equipe que apresentará em **`14/12/2026`**.
 
 ---
 
