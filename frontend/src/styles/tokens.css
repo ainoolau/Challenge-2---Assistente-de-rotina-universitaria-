@@ -102,11 +102,12 @@
   --accent: #F4EAF5;                  /* Tint suave do Roxo Vibrante */
   --accent-foreground: #4A154B;       /* Contraste 11.90:1 (AAA) */
 
-  /* Marca Vezo (mantém identidade oficial Roxo + V branco + ponto Limão nos dois temas) */
+  /* Marca Vezo (squircle Roxo oficial + "V." check Limão Siciliano + wordmark adaptável) */
   --brand-mark-bg: #4A154B;
-  --brand-mark-fg: #FFFFFF;
+  --brand-mark-fg: #C4E834;
   --brand-mark-dot: #C4E834;
   --brand-mark-border: transparent;
+  --brand-wordmark: #4A154B;
 
   /* 10% Destaque energético — Limão Siciliano com texto ameixa escuro (9.96:1 AAA) */
   --highlight: #C4E834;
@@ -212,11 +213,12 @@
   --highlight: #C4E834;
   --highlight-foreground: #160D17;
 
-  /* Marca Vezo no modo escuro: preserva Roxo oficial + V branco + ponto Limão com contorno sutil */
+  /* Marca Vezo no modo escuro: squircle Roxo oficial com contorno sutil + "V." Limão + wordmark claro */
   --brand-mark-bg: #4A154B;
-  --brand-mark-fg: #FFFFFF;
+  --brand-mark-fg: #C4E834;
   --brand-mark-dot: #C4E834;
   --brand-mark-border: #78337A;
+  --brand-wordmark: #F4F5F6;
 
   --border: #3E2A42;
   --input: #7A6380;
@@ -352,9 +354,33 @@
 @keyframes vezo-splash-pop {
   from {
     opacity: 0;
-    transform: scale(0.84);
+    transform: scale(0.88);
   }
   to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes vezo-splash-check-draw {
+  0% {
+    stroke-dashoffset: 100;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes vezo-splash-dot-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0);
+  }
+  68% {
+    opacity: 1;
+    transform: scale(1.16);
+  }
+  100% {
     opacity: 1;
     transform: scale(1);
   }
@@ -386,22 +412,33 @@
 }
 
 .vezo-splash-logo {
-  background-color: #FFFFFF;
-  color: var(--vezo-plum);
-  animation: vezo-splash-pop 520ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  background-color: #360E37;
+  border: 1.5px solid rgba(196, 232, 52, 0.24);
+  color: var(--vezo-lime);
+  animation: vezo-splash-pop 440ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
-.vezo-splash-dot {
-  background-color: var(--vezo-lime);
+.vezo-splash-check-stroke {
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: vezo-splash-check-draw 640ms cubic-bezier(0.22, 1, 0.36, 1) 140ms forwards;
+}
+
+.vezo-splash-dot-pop {
+  fill: var(--vezo-lime);
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+  animation: vezo-splash-dot-pop 380ms cubic-bezier(0.34, 1.56, 0.64, 1) 620ms forwards;
 }
 
 .vezo-splash-title {
-  animation: vezo-splash-rise 460ms ease 140ms both;
+  animation: vezo-splash-rise 460ms ease 240ms both;
 }
 
 .vezo-splash-slogan {
   color: #EBDCEB;
-  animation: vezo-splash-rise 480ms ease 300ms both;
+  animation: vezo-splash-rise 480ms ease 380ms both;
 }
 
 .vezo-splash-bar {
@@ -411,7 +448,7 @@
 .vezo-splash-bar-fill {
   background-color: var(--vezo-lime);
   transform-origin: left center;
-  animation: vezo-splash-progress 1350ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  animation: vezo-splash-progress 1550ms cubic-bezier(0.4, 0, 0.2, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -420,5 +457,16 @@
   .vezo-splash-slogan,
   .vezo-splash-bar-fill {
     animation: none;
+  }
+
+  .vezo-splash-check-stroke {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+
+  .vezo-splash-dot-pop {
+    animation: none;
+    opacity: 1;
+    transform: scale(1);
   }
 }
