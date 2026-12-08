@@ -21,6 +21,7 @@ import {
   useState,
   type FormEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 
 import { ONBOARDING_UPLOADED_FILES_KEY } from "@/components/features/onboarding/onboarding-model";
@@ -1092,9 +1093,11 @@ function AuthenticatedChat({
 export function ChatPanel({
   className,
   headingAs = "h2",
+  headerAction,
 }: {
   className?: string;
   headingAs?: "h1" | "h2";
+  headerAction?: ReactNode;
 }) {
   const { state, refresh } = useSession();
   const handleSessionExpired = useCallback(() => {
@@ -1108,9 +1111,12 @@ export function ChatPanel({
       className={cn("flex min-h-0 min-w-0 flex-col gap-2.5 lg:gap-3", className)}
     >
       <header className="flex shrink-0 flex-col gap-0.5">
-        <Heading id="chat-titulo" className="text-lg font-semibold text-balance sm:text-xl">
-          Assistente Vezo
-        </Heading>
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <Heading id="chat-titulo" className="text-lg font-semibold text-balance sm:text-xl">
+            Assistente Vezo
+          </Heading>
+          {headerAction ? <div className="shrink-0">{headerAction}</div> : null}
+        </div>
         <p className="text-xs text-muted-foreground sm:text-sm">
           Responde com fontes dos documentos e organiza sua rotina com sua confirmação.
         </p>

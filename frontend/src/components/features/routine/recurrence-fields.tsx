@@ -218,16 +218,21 @@ export function FlexibleDaysOverrideSection({
     <div className="flex flex-col gap-3">
       <label
         htmlFor={`${baseId}-toggle`}
-        className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm font-medium text-foreground select-none"
+        className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border bg-muted/25 p-3 text-sm text-foreground select-none transition-colors hover:bg-muted/40 has-[:checked]:border-primary has-[:checked]:bg-accent/40"
       >
         <input
           id={`${baseId}-toggle`}
           type="checkbox"
           checked={enabled}
           onChange={(event) => onToggleEnabled(event.target.checked)}
-          className="size-5 shrink-0 accent-primary"
+          className="mt-0.5 size-5 shrink-0 accent-primary"
         />
-        <span>Horário ou modalidade diferente em algum dia?</span>
+        <span className="flex flex-col gap-0.5">
+          <span className="font-medium">Horário ou modalidade diferente em algum dia?</span>
+          <span className="text-xs text-muted-foreground">
+            Personalize cada dia selecionado (ex.: Seg–Qua 08:00–18:00 e Sex 08:00–12:00).
+          </span>
+        </span>
       </label>
 
       {enabled ? (

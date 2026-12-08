@@ -1,12 +1,17 @@
 import { BRAND } from "@/lib/brand";
 
-/** Arte do ícone: "V" branco com ponto Limão Siciliano sobre Roxo Vibrante (#4A154B). */
+import {
+  VEZO_CHECK_V_PATH,
+  VEZO_MARK_DOT,
+  VEZO_MARK_VIEWBOX,
+} from "./vezo-mark";
+
+/** Arte oficial do ícone: "V." check Limão Siciliano sobre squircle Roxo Vibrante (#4A154B). */
 export function VezoIconArt({ size, maskable }: { size: number; maskable: boolean }) {
-  // Ícones "maskable" ocupam o quadrado todo; os comuns têm cantos arredondados.
-  const radius = maskable ? 0 : Math.round(size * 0.22);
-  const glyph = Math.round(size * (maskable ? 0.46 : 0.58));
-  const dot = Math.max(8, Math.round(size * 0.14));
-  const dotOffset = Math.round(size * (maskable ? 0.2 : 0.14));
+  // Ícones "maskable" preenchem o quadrado todo com área segura central (~72%);
+  // os ícones padrão usam o squircle arredondado oficial (~26%).
+  const radius = maskable ? 0 : Math.round(size * 0.26);
+  const glyph = Math.round(size * (maskable ? 0.72 : 0.9));
 
   return (
     <div
@@ -16,31 +21,19 @@ export function VezoIconArt({ size, maskable }: { size: number; maskable: boolea
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        position: "relative",
         background: BRAND.colors.plum,
         borderRadius: radius,
       }}
     >
-      <svg width={glyph} height={glyph} viewBox="0 0 24 24" fill="none">
-        <path
-          d="M4 5.5 L12 19 L20 5.5"
-          stroke="#FFFFFF"
-          strokeWidth={3.2}
-          strokeLinecap="round"
-          strokeLinejoin="round"
+      <svg width={glyph} height={glyph} viewBox={VEZO_MARK_VIEWBOX} fill="none">
+        <path d={VEZO_CHECK_V_PATH} fill={BRAND.colors.lime} />
+        <circle
+          cx={VEZO_MARK_DOT.cx}
+          cy={VEZO_MARK_DOT.cy}
+          r={VEZO_MARK_DOT.r}
+          fill={BRAND.colors.lime}
         />
       </svg>
-      <div
-        style={{
-          position: "absolute",
-          right: dotOffset,
-          bottom: dotOffset,
-          width: dot,
-          height: dot,
-          borderRadius: 9999,
-          background: BRAND.colors.lime,
-        }}
-      />
     </div>
   );
 }

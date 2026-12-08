@@ -65,12 +65,14 @@ export function ScheduleSlotCard({
   timeZone,
   hasConflict = false,
   isPast = false,
+  plannerDesktop = false,
   onSelect,
 }: {
   item: ScheduleItemResponse;
   timeZone: string;
   hasConflict?: boolean;
   isPast?: boolean;
+  plannerDesktop?: boolean;
   onSelect: (item: ScheduleItemResponse) => void;
 }) {
   const start = toLocalTimeHHMM(item.start, timeZone);
@@ -96,29 +98,57 @@ export function ScheduleSlotCard({
     <button
       type="button"
       onClick={() => onSelect(item)}
+      title={`${item.label} · ${start}–${end} (${formatMinutes(mins)})`}
       className={cn(
         slotClass,
         "group flex min-h-11 w-full min-w-0 cursor-pointer flex-col gap-1 px-3 py-2.5 text-left transition-[filter,opacity] motion-reduce:transition-none hover:brightness-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:hover:brightness-110",
         item.kind === "commute" && "py-2",
         isPast && "opacity-60 saturate-50 hover:opacity-85",
+        plannerDesktop && "lg:min-h-0 lg:gap-1 lg:px-2 lg:py-1.5",
       )}
     >
-      <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-1.5">
-        <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-xs font-semibold tabular-nums">
-          <KindIcon kind={item.kind} />
-          <span className="truncate">
+      <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-1">
+        <span
+          className={cn(
+            "inline-flex min-w-0 items-center gap-1.5 font-mono text-xs font-semibold tabular-nums",
+            plannerDesktop && "lg:gap-1 lg:text-[0.68rem]",
+          )}
+        >
+          <KindIcon kind={item.kind} className={plannerDesktop ? "lg:size-3" : undefined} />
+          <span className={cn("truncate", plannerDesktop && "lg:hidden")}>
             {start} – {end}
           </span>
-          <span className="shrink-0 font-normal opacity-80">({formatMinutes(mins)})</span>
+          {plannerDesktop ? (
+            <span className="hidden truncate lg:inline">
+              {start}–{end}
+            </span>
+          ) : null}
+          <span
+            className={cn(
+              "shrink-0 font-normal opacity-80",
+              plannerDesktop && "lg:hidden",
+            )}
+          >
+            ({formatMinutes(mins)})
+          </span>
         </span>
 
         {isPast ? (
-          <Badge variant="outline" className="text-muted-foreground">
+          <Badge
+            variant="outline"
+            className={cn(
+              "text-muted-foreground",
+              plannerDesktop && "lg:h-4 lg:px-1.5 lg:text-[0.65rem]",
+            )}
+          >
             <CheckCircle2 aria-hidden />
             Realizado
           </Badge>
         ) : hasConflict ? (
-          <Badge variant="destructive">
+          <Badge
+            variant="destructive"
+            className={plannerDesktop ? "lg:h-4 lg:px-1.5 lg:text-[0.65rem]" : undefined}
+          >
             <AlertTriangle aria-hidden />
             Conflito
           </Badge>
@@ -130,13 +160,20 @@ export function ScheduleSlotCard({
         className={cn(
           "line-clamp-2 w-full break-words text-sm leading-snug",
           isPast ? "font-medium" : "font-semibold",
+          plannerDesktop && "lg:line-clamp-3 lg:text-xs lg:leading-snug",
         )}
       >
         {item.label}
       </p>
 
       {extraMeta.length > 0 ? (
-        <p title={extraMeta.join(" · ")} className="truncate text-xs opacity-80">
+        <p
+          title={extraMeta.join(" · ")}
+          className={cn(
+            "truncate text-xs opacity-80",
+            plannerDesktop && "lg:text-[0.68rem]",
+          )}
+        >
           {extraMeta.join(" · ")}
         </p>
       ) : null}
@@ -147,9 +184,11 @@ export function ScheduleSlotCard({
 export function ProposedDisruptionCard({
   slot,
   timeZone,
+  plannerDesktop = false,
 }: {
   slot: ScheduleSlot;
   timeZone: string;
+  plannerDesktop?: boolean;
 }) {
   const start = toLocalTimeHHMM(slot.start, timeZone);
   const end = toLocalTimeHHMM(slot.end, timeZone);
@@ -158,20 +197,51 @@ export function ProposedDisruptionCard({
   return (
     <div
       role="group"
-      className="flex min-w-0 flex-col gap-1.5 rounded-lg border-2 border-dashed border-warning bg-warning-subtle/70 px-3 py-2.5 text-warning-subtle-foreground"
+      className={cn(
+        "flex min-w-0 flex-col gap-1.5 rounded-lg border-2 border-dashed border-warning bg-warning-subtle/70 px-3 py-2.5 text-warning-subtle-foreground",
+        plannerDesktop && "lg:gap-1 lg:px-2 lg:py-1.5",
+      )}
       aria-label={`Imprevisto pendente: ${slot.label}`}
     >
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
-        <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-xs font-semibold tabular-nums">
-          <AlertTriangle aria-hidden className="size-3.5 shrink-0" />
-          <span>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-1">
+        <span
+          className={cn(
+            "inline-flex min-w-0 items-center gap-1.5 font-mono text-xs font-semibold tabular-nums",
+            plannerDesktop && "lg:gap-1 lg:text-[0.68rem]",
+          )}
+        >
+          <AlertTriangle
+            aria-hidden
+            className={cn("size-3.5 shrink-0", plannerDesktop && "lg:size-3")}
+          />
+          <span className={plannerDesktop ? "lg:hidden" : undefined}>
             {start} – {end}
           </span>
-          <span className="font-normal opacity-80">({formatMinutes(mins)})</span>
+          {plannerDesktop ? (
+            <span className="hidden lg:inline">
+              {start}–{end}
+            </span>
+          ) : null}
+          <span
+            className={cn("font-normal opacity-80", plannerDesktop && "lg:hidden")}
+          >
+            ({formatMinutes(mins)})
+          </span>
         </span>
-        <Badge variant="warning">Imprevisto</Badge>
+        <Badge
+          variant="warning"
+          className={plannerDesktop ? "lg:h-4 lg:px-1.5 lg:text-[0.65rem]" : undefined}
+        >
+          Imprevisto
+        </Badge>
       </div>
-      <p title={slot.label} className="line-clamp-2 break-words text-sm font-semibold leading-snug">
+      <p
+        title={slot.label}
+        className={cn(
+          "line-clamp-2 break-words text-sm font-semibold leading-snug",
+          plannerDesktop && "lg:text-xs",
+        )}
+      >
         {slot.label}
       </p>
     </div>
@@ -182,10 +252,12 @@ export function ProposedSlotCard({
   block,
   timeZone,
   tagLabel = "Proposta",
+  plannerDesktop = false,
 }: {
   block: ProposedBlock;
   timeZone: string;
   tagLabel?: string;
+  plannerDesktop?: boolean;
 }) {
   const start = toLocalTimeHHMM(block.start, timeZone);
   const end = toLocalTimeHHMM(block.end, timeZone);
@@ -194,20 +266,51 @@ export function ProposedSlotCard({
   return (
     <div
       role="group"
-      className="vezo-slot-study-proposed flex min-w-0 flex-col gap-1.5 px-3 py-2.5"
+      className={cn(
+        "vezo-slot-study-proposed flex min-w-0 flex-col gap-1.5 px-3 py-2.5",
+        plannerDesktop && "lg:gap-1 lg:px-2 lg:py-1.5",
+      )}
       aria-label={`Proposta pendente: ${block.title}`}
     >
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
-        <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-xs font-semibold tabular-nums">
-          <Sparkles aria-hidden className="size-3.5 shrink-0" />
-          <span>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-1">
+        <span
+          className={cn(
+            "inline-flex min-w-0 items-center gap-1.5 font-mono text-xs font-semibold tabular-nums",
+            plannerDesktop && "lg:gap-1 lg:text-[0.68rem]",
+          )}
+        >
+          <Sparkles
+            aria-hidden
+            className={cn("size-3.5 shrink-0", plannerDesktop && "lg:size-3")}
+          />
+          <span className={plannerDesktop ? "lg:hidden" : undefined}>
             {start} – {end}
           </span>
-          <span className="font-normal opacity-80">({formatMinutes(mins)})</span>
+          {plannerDesktop ? (
+            <span className="hidden lg:inline">
+              {start}–{end}
+            </span>
+          ) : null}
+          <span
+            className={cn("font-normal opacity-80", plannerDesktop && "lg:hidden")}
+          >
+            ({formatMinutes(mins)})
+          </span>
         </span>
-        <Badge variant="proposal">{tagLabel}</Badge>
+        <Badge
+          variant="proposal"
+          className={plannerDesktop ? "lg:h-4 lg:px-1.5 lg:text-[0.65rem]" : undefined}
+        >
+          {tagLabel}
+        </Badge>
       </div>
-      <p title={block.title} className="line-clamp-2 break-words text-sm font-semibold leading-snug">
+      <p
+        title={block.title}
+        className={cn(
+          "line-clamp-2 break-words text-sm font-semibold leading-snug",
+          plannerDesktop && "lg:text-xs",
+        )}
+      >
         {block.title}
       </p>
     </div>
@@ -263,10 +366,12 @@ export function ProtectedSleepCard({
 export function FreeWindowCard({
   window,
   timeZone,
+  plannerDesktop = false,
   onQuickAdd,
 }: {
   window: Interval;
   timeZone: string;
+  plannerDesktop?: boolean;
   onQuickAdd?: (window: Interval) => void;
 }) {
   const start = toLocalTimeHHMM(window.start, timeZone);
@@ -274,7 +379,12 @@ export function FreeWindowCard({
   const mins = durationMinutes(window.start, window.end);
 
   return (
-    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-border bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+    <div
+      className={cn(
+        "flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-border bg-muted/50 px-3 py-2 text-xs text-muted-foreground",
+        plannerDesktop && "lg:flex-col lg:items-start lg:gap-1 lg:px-2 lg:py-1.5 lg:text-[0.68rem]",
+      )}
+    >
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5">
         <span className="font-mono font-medium text-foreground tabular-nums">
           {start} – {end}

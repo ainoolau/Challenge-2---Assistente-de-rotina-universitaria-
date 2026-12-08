@@ -26,6 +26,8 @@ import type {
   ScheduleModality,
   ScheduleMutationScope,
   ScheduleRuleCreate,
+  ScheduleRuleResponse,
+  ScheduleRuleUpdate,
   SessionPreferences,
   StudyGoal,
   WeekdayCode,
@@ -69,6 +71,7 @@ interface ScheduleItemDialogProps {
   onOpenChange: (open: boolean) => void;
   preferences: SessionPreferences;
   editingItem: ScheduleItemResponse | null;
+  editingRule?: ScheduleRuleResponse | null;
   initialDraft: ScheduleItemDraft;
   onAddGoal?: (goal: StudyGoal) => void;
   onSaved: (message: string) => void;
@@ -78,18 +81,72 @@ type PendingForceAction = "update" | "delete" | null;
 type CreateMode = "once" | "weekly" | "goal";
 
 const toApiTime = (hhmm: string) => (hhmm.length === 5 ? `${hhmm}:00` : hhmm.slice(0, 8));
+const toHHMM = (apiTime: string) => apiTime.slice(0, 5);
+
+function weekdayIndexFromCode(code: WeekdayCode): number | null {
+  const found = WEEKDAYS.find((day) => day.code === code);
+  return found ? found.index : null;
+}
+
+function deriveRuleInitialState(rule: ScheduleRuleResponse | null | undefined, fallbackDateKey: string) {
+  if (!rule || rule.day_entries.length === 0) {
+    return {
+      weekdays: fallbackDateKey ? [dateKeyToWeekdayIndex(fallbackDateKey)] : [],
+      untilDate: null as string | null,
+      hasFlexibleDays: false,
+      dayOverrides: {} as CommitmentDayOverrides,
+    };
+  }
+
+  const weekdays: number[] = [];
+  const dayOverrides: CommitmentDayOverrides = {};
+  for (const entry of rule.day_entries) {
+    const idx = weekdayIndexFromCode(entry.weekday);
+    if (idx !== null && !weekdays.includes(idx)) {
+      weekdays.push(idx);
+    }
+    dayOverrides[entry.weekday] = {
+      startTime: toHHMM(entry.start_time),
+      endTime: toHHMM(entry.end_time),
+      modality: entry.modality ?? "presencial",
+      commuteBeforeMinutes: entry.buffer_before_minutes ?? 0,
+      commuteAfterMinutes: entry.buffer_after_minutes ?? 0,
+    };
+  }
+  weekdays.sort((a, b) => a - b);
+
+  const first = rule.day_entries[0];
+  const hasDifferences =
+    rule.day_entries.length >= 2 &&
+    rule.day_entries.some(
+      (entry) =>
+        toHHMM(entry.start_time) !== toHHMM(first.start_time) ||
+        toHHMM(entry.end_time) !== toHHMM(first.end_time) ||
+        (entry.modality ?? "presencial") !== (first.modality ?? "presencial") ||
+        (entry.buffer_before_minutes ?? 0) !== (first.buffer_before_minutes ?? 0) ||
+        (entry.buffer_after_minutes ?? 0) !== (first.buffer_after_minutes ?? 0),
+    );
+
+  return {
+    weekdays,
+    untilDate: rule.until_date ?? null,
+    hasFlexibleDays: hasDifferences,
+    dayOverrides,
+  };
+}
 
 export function ScheduleItemDialog({
   open,
   onOpenChange,
   preferences,
   editingItem,
+  editingRule = null,
   initialDraft,
   onAddGoal,
   onSaved,
 }: ScheduleItemDialogProps) {
   const instanceKey = editingItem
-    ? `edit-${editingItem.item_id}-${editingItem.updated_at}`
+    ? `edit-${editingItem.item_id}-${editingItem.updated_at}-${editingRule?.updated_at ?? ""}`
     : `new-${initialDraft.dateKey}-${initialDraft.startTime}-${initialDraft.endTime}`;
 
   return (
@@ -100,6 +157,7 @@ export function ScheduleItemDialog({
           onClose={() => onOpenChange(false)}
           preferences={preferences}
           editingItem={editingItem}
+          editingRule={editingRule}
           initialDraft={initialDraft}
           onAddGoal={onAddGoal}
           onSaved={onSaved}
@@ -113,6 +171,7 @@ function ScheduleItemDialogBody({
   onClose,
   preferences,
   editingItem,
+  editingRule = null,
   initialDraft,
   onAddGoal,
   onSaved,
@@ -120,11 +179,15 @@ function ScheduleItemDialogBody({
   const formId = useId();
   const isEditing = Boolean(editingItem);
   const isRecurringItem = Boolean(editingItem?.is_recurring);
+  const ruleSeed = deriveRuleInitialState(editingRule, initialDraft.dateKey);
 
-  // Modo criação: "Data única" vs "Toda semana"
+  // Modo criação: "Data única" vs "Toda semana" vs "Meta de estudo"
   const [createMode, setCreateMode] = useState<CreateMode>("once");
   // Modo edição/remoção de item recorrente: "Só este dia" vs "Toda a série"
   const [recurringScope, setRecurringScope] = useState<ScheduleMutationScope>("occurrence");
+  const isEditingSeries =
+    isEditing && isRecurringItem && recurringScope === "series" && Boolean(editingRule);
+  const showWeeklyFields = (!isEditing && createMode === "weekly") || isEditingSeries;
 
   const [label, setLabel] = useState(editingItem?.label ?? "");
   const [kind, setKind] = useState<Exclude<ScheduleItemKind, "sleep">>(
@@ -163,14 +226,17 @@ function ScheduleItemDialogBody({
     editingItem ? String(editingItem.buffer_after_minutes) : "0",
   );
 
-  // Estado exclusivo de recorrência semanal (modo criação)
-  const [weekdays, setWeekdays] = useState<number[]>(() =>
-    initialDraft.dateKey ? [dateKeyToWeekdayIndex(initialDraft.dateKey)] : [],
+  // Estado de recorrência semanal (criação "Toda semana" e edição "Toda a série")
+  const [weekdays, setWeekdays] = useState<number[]>(() => ruleSeed.weekdays);
+  const [ruleStartDate, setRuleStartDate] = useState<string>(
+    () => editingRule?.start_date ?? initialDraft.dateKey,
   );
   const [durationWeeks, setDurationWeeks] = useState<number | null>(null);
-  const [untilDate, setUntilDate] = useState<string | null>(null);
-  const [hasFlexibleDays, setHasFlexibleDays] = useState(false);
-  const [dayOverrides, setDayOverrides] = useState<CommitmentDayOverrides>({});
+  const [untilDate, setUntilDate] = useState<string | null>(() => ruleSeed.untilDate);
+  const [hasFlexibleDays, setHasFlexibleDays] = useState<boolean>(() => ruleSeed.hasFlexibleDays);
+  const [dayOverrides, setDayOverrides] = useState<CommitmentDayOverrides>(
+    () => ruleSeed.dayOverrides,
+  );
 
   // Estado exclusivo do modo "Prova / Prazo" (meta de estudo com prazo para otimização)
   const [goalDuration, setGoalDuration] = useState("120");
@@ -228,13 +294,14 @@ function ScheduleItemDialogBody({
       return null;
     }
 
-    if (!isEditing && createMode === "weekly") {
+    if (showWeeklyFields) {
+      const effectiveStartDate = isEditingSeries ? ruleStartDate : dateKey;
       if (weekdays.length === 0) return "Selecione pelo menos um dia da semana.";
       if (untilDate !== null) {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(untilDate)) {
           return "Escolha uma data final válida para a repetição.";
         }
-        if (dateKey && untilDate < dateKey) {
+        if (effectiveStartDate && untilDate < effectiveStartDate) {
           return "A data final deve ser igual ou posterior à data inicial.";
         }
       }
@@ -255,7 +322,7 @@ function ScheduleItemDialogBody({
       return "O deslocamento de volta deve estar entre 0 e 180 minutos.";
     }
 
-    if (!isEditing && createMode === "weekly" && hasFlexibleDays && weekdays.length >= 2) {
+    if (showWeeklyFields && hasFlexibleDays && weekdays.length >= 2) {
       for (const wd of [...weekdays].sort((a, b) => a - b)) {
         const dayInfo = WEEKDAYS[wd];
         if (!dayInfo) continue;
@@ -301,7 +368,7 @@ function ScheduleItemDialogBody({
       });
     }
 
-    const startDate = dateKey || initialDraft.dateKey;
+    const startDate = (isEditingSeries ? ruleStartDate : dateKey) || initialDraft.dateKey;
     let resolvedUntil: string | null = null;
     if (untilDate) {
       resolvedUntil = untilDate;
@@ -317,6 +384,20 @@ function ScheduleItemDialogBody({
       start_date: startDate || null,
       until_date: resolvedUntil,
       day_entries,
+    };
+  }
+
+  function buildRuleUpdatePayload(): ScheduleRuleUpdate {
+    const rulePayload = buildRulePayload();
+    return {
+      label: rulePayload.label,
+      kind: rulePayload.kind,
+      fixed: rulePayload.fixed,
+      allow_overlap: rulePayload.allow_overlap,
+      start_date: rulePayload.start_date,
+      until_date: rulePayload.until_date,
+      clear_until_date: rulePayload.until_date === null,
+      day_entries: rulePayload.day_entries,
     };
   }
 
@@ -365,26 +446,32 @@ function ScheduleItemDialogBody({
 
     try {
       if (editingItem) {
-        const payload = {
-          label: label.trim(),
-          kind,
-          start: buildZonedIso(dateKey, startTime, preferences.timezone),
-          end: buildZonedIso(dateKey, endTime, preferences.timezone),
-          fixed,
-          modality,
-          allow_overlap: allowOverlap,
-          buffer_before_minutes: modality === "remoto" ? 0 : Number(bufferBefore) || 0,
-          buffer_after_minutes: modality === "remoto" ? 0 : Number(bufferAfter) || 0,
-        };
-        const scope = isRecurringItem ? recurringScope : undefined;
-        await api.schedule.update(editingItem.item_id, payload, { forceFixed, scope });
-        const msg =
-          isRecurringItem && recurringScope === "series"
-            ? `Série “${payload.label}” atualizada.`
-            : isRecurringItem
-              ? `Compromisso “${payload.label}” atualizado só neste dia.`
-              : `Compromisso “${payload.label}” atualizado.`;
-        onSaved(msg);
+        if (isEditingSeries && editingRule) {
+          const updatePayload = buildRuleUpdatePayload();
+          await api.schedule.updateRule(editingRule.rule_id, updatePayload, { forceFixed });
+          onSaved(`Série “${updatePayload.label ?? editingItem.label}” atualizada.`);
+        } else {
+          const payload = {
+            label: label.trim(),
+            kind,
+            start: buildZonedIso(dateKey, startTime, preferences.timezone),
+            end: buildZonedIso(dateKey, endTime, preferences.timezone),
+            fixed,
+            modality,
+            allow_overlap: allowOverlap,
+            buffer_before_minutes: modality === "remoto" ? 0 : Number(bufferBefore) || 0,
+            buffer_after_minutes: modality === "remoto" ? 0 : Number(bufferAfter) || 0,
+          };
+          const scope = isRecurringItem ? recurringScope : undefined;
+          await api.schedule.update(editingItem.item_id, payload, { forceFixed, scope });
+          const msg =
+            isRecurringItem && recurringScope === "series"
+              ? `Série “${payload.label}” atualizada.`
+              : isRecurringItem
+                ? `Compromisso “${payload.label}” atualizado só neste dia.`
+                : `Compromisso “${payload.label}” atualizado.`;
+          onSaved(msg);
+        }
       } else if (createMode === "weekly") {
         const rulePayload = buildRulePayload();
         await api.schedule.createRule(rulePayload);
@@ -422,28 +509,6 @@ function ScheduleItemDialogBody({
 
   async function submitDelete(forceFixed: boolean) {
     if (!editingItem) return;
-    if (!isEditing && createMode === "goal" && onAddGoal) {
-      const trimmed = label.trim();
-      const mins = Number(goalDuration);
-      const prio = Number(goalPriority);
-      const slug = trimmed
-        .toLowerCase()
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "")
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "")
-        .slice(0, 32);
-      const uniqueId = `${slug || "meta"}-${Date.now().toString(36).slice(-4)}`;
-      onAddGoal({
-        goal_id: uniqueId,
-        title: trimmed,
-        duration_minutes: mins,
-        deadline: buildZonedIso(dateKey, goalDeadlineTime, preferences.timezone),
-        priority: Math.min(5, Math.max(1, prio || 4)),
-      });
-      onClose();
-      return;
-    }
 
     setLocalError(null);
     setApiError(null);
@@ -543,7 +608,7 @@ function ScheduleItemDialogBody({
                 ? ([
                     { value: "once", label: "Data única" },
                     { value: "weekly", label: "Toda semana" },
-                    { value: "goal", label: "Prova / Prazo" },
+                    { value: "goal", label: "Meta de estudo" },
                   ] as const)
                 : ([
                     { value: "once", label: "Data única" },
@@ -641,7 +706,7 @@ function ScheduleItemDialogBody({
             <p className="text-xs text-muted-foreground">
               {recurringScope === "occurrence"
                 ? `Altera ou remove apenas a ocorrência de ${occurrenceLabel || "hoje"}.`
-                : "Atualiza este horário e título em toda a série, ou remove a regra recorrente inteira."}
+                : "Permite alterar dias da semana, horários flexíveis por dia e período de toda a série, ou removê-la por completo."}
             </p>
           </div>
         ) : null}
@@ -682,9 +747,9 @@ function ScheduleItemDialogBody({
         {!isEditing && createMode === "goal" ? (
           <div className="flex flex-col gap-3.5">
             <p className="rounded-lg border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-              Cadastra a data limite e o tempo de preparo para o Vezo distribuir blocos de estudo nos
-              seus espaços livres ao clicar em <strong>Otimizar semana</strong>. Se quiser marcar o
-              horário exato da prova no calendário, use <strong>Data única</strong>.
+              Adiciona uma meta com prazo e tempo de preparo em <strong>Planejar</strong> para o
+              Vezo distribuir blocos de estudo nos seus espaços livres. Para marcar o horário exato
+              de uma prova na agenda, use <strong>Data única</strong>.
             </p>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex min-w-0 flex-col gap-1.5">
@@ -769,14 +834,20 @@ function ScheduleItemDialogBody({
 
           <div className="flex min-w-0 flex-col gap-1.5">
             <Label htmlFor={`${formId}-date`}>
-              {!isEditing && createMode === "weekly" ? "A partir de" : "Data"}
+              {showWeeklyFields ? "A partir de" : "Data"}
             </Label>
             <Input
               id={`${formId}-date`}
               name="date"
               type="date"
-              value={dateKey}
-              onChange={(e) => setDateKey(e.target.value)}
+              value={isEditingSeries ? ruleStartDate : dateKey}
+              onChange={(e) => {
+                if (isEditingSeries) {
+                  setRuleStartDate(e.target.value);
+                } else {
+                  setDateKey(e.target.value);
+                }
+              }}
               aria-invalid={Boolean(fieldError("start") || fieldError("start_date"))}
               className="font-mono tabular-nums"
               required
@@ -784,14 +855,14 @@ function ScheduleItemDialogBody({
           </div>
         </div>
 
-        {/* Grade de dias + período de repetição quando "Toda semana" */}
-        {!isEditing && createMode === "weekly" ? (
+        {/* Grade de dias + período de repetição quando "Toda semana" ou editando "Toda a série" */}
+        {showWeeklyFields ? (
           <div className="flex flex-col gap-4">
             <WeekdayToggleGrid selected={weekdays} onToggle={toggleWeekday} />
             <RecurrencePeriodField
               durationWeeks={durationWeeks}
               untilDate={untilDate}
-              minDateKey={dateKey || initialDraft.dateKey}
+              minDateKey={(isEditingSeries ? ruleStartDate : dateKey) || initialDraft.dateKey}
               onChange={({ durationWeeks: nextWeeks, untilDate: nextUntil }) => {
                 setDurationWeeks(nextWeeks);
                 setUntilDate(nextUntil);
@@ -803,9 +874,7 @@ function ScheduleItemDialogBody({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="flex min-w-0 flex-col gap-1.5">
             <Label htmlFor={`${formId}-start`}>
-              {!isEditing && createMode === "weekly" && hasFlexibleDays
-                ? "Início padrão"
-                : "Início"}
+              {showWeeklyFields && hasFlexibleDays ? "Início padrão" : "Início"}
             </Label>
             <TimePickerField
               id={`${formId}-start`}
@@ -818,9 +887,7 @@ function ScheduleItemDialogBody({
 
           <div className="flex min-w-0 flex-col gap-1.5">
             <Label htmlFor={`${formId}-end`}>
-              {!isEditing && createMode === "weekly" && hasFlexibleDays
-                ? "Término padrão"
-                : "Término"}
+              {showWeeklyFields && hasFlexibleDays ? "Término padrão" : "Término"}
             </Label>
             <TimePickerField
               id={`${formId}-end`}
@@ -836,12 +903,22 @@ function ScheduleItemDialogBody({
           </div>
         </div>
 
+        {/* Horários/modalidades flexíveis por dia logo abaixo dos horários padrão */}
+        {showWeeklyFields && weekdays.length >= 2 ? (
+          <FlexibleDaysOverrideSection
+            weekdays={weekdays}
+            enabled={hasFlexibleDays}
+            overrides={dayOverrides}
+            defaults={defaultDayOverride}
+            onToggleEnabled={handleToggleFlexibleDays}
+            onChangeOverride={handleChangeOverride}
+          />
+        ) : null}
+
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="flex min-w-0 flex-col gap-1.5">
             <Label htmlFor={`${formId}-modality`}>
-              {!isEditing && createMode === "weekly" && hasFlexibleDays
-                ? "Modalidade padrão"
-                : "Modalidade"}
+              {showWeeklyFields && hasFlexibleDays ? "Modalidade padrão" : "Modalidade"}
             </Label>
             <select
               id={`${formId}-modality`}
@@ -907,18 +984,6 @@ function ScheduleItemDialogBody({
               />
             </div>
           </div>
-        ) : null}
-
-        {/* Progressive disclosure: horários/modalidades flexíveis por dia */}
-        {!isEditing && createMode === "weekly" && weekdays.length >= 2 ? (
-          <FlexibleDaysOverrideSection
-            weekdays={weekdays}
-            enabled={hasFlexibleDays}
-            overrides={dayOverrides}
-            defaults={defaultDayOverride}
-            onToggleEnabled={handleToggleFlexibleDays}
-            onChangeOverride={handleChangeOverride}
-          />
         ) : null}
 
         <label

@@ -1,12 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 
 import { BRAND } from "@/lib/brand";
 import { cn } from "@/lib/utils";
 
+import {
+  VEZO_CHECK_STROKE_GUIDE_PATH,
+  VEZO_CHECK_V_PATH,
+  VEZO_MARK_DOT,
+  VEZO_MARK_VIEWBOX,
+} from "./vezo-mark";
+
 const SPLASH_SESSION_KEY = "vezo:splash-seen";
-const SPLASH_VISIBLE_MS = 1450;
+const SPLASH_VISIBLE_MS = 1650;
 const SPLASH_FADE_MS = 420;
 
 function markSplashSeen(): void {
@@ -26,6 +33,7 @@ function markSplashSeen(): void {
  * - Respeita `prefers-reduced-motion` e usa apenas tokens oficiais em `tokens.css`.
  */
 export function SplashScreen() {
+  const checkMaskId = useId();
   const [phase, setPhase] = useState<"hidden" | "visible" | "fading">("hidden");
 
   const dismiss = useCallback(() => {
@@ -105,22 +113,38 @@ export function SplashScreen() {
     >
       <div
         aria-hidden
-        className="vezo-splash-logo relative flex size-[4.5rem] items-center justify-center rounded-2xl shadow-md"
+        className="vezo-splash-logo flex size-20 items-center justify-center rounded-[26%] shadow-md"
       >
-        <svg viewBox="0 0 24 24" className="size-10" fill="none">
+        <svg viewBox={VEZO_MARK_VIEWBOX} className="size-[4.35rem]" fill="none">
+          <defs>
+            <mask id={checkMaskId}>
+              <path
+                d={VEZO_CHECK_STROKE_GUIDE_PATH}
+                pathLength={100}
+                stroke="#FFFFFF"
+                strokeWidth={26}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="vezo-splash-check-stroke"
+              />
+            </mask>
+          </defs>
           <path
-            d="M4 5.5 L12 19 L20 5.5"
-            stroke="currentColor"
-            strokeWidth={3.2}
-            strokeLinecap="round"
-            strokeLinejoin="round"
+            d={VEZO_CHECK_V_PATH}
+            fill="currentColor"
+            mask={`url(#${checkMaskId})`}
+          />
+          <circle
+            cx={VEZO_MARK_DOT.cx}
+            cy={VEZO_MARK_DOT.cy}
+            r={VEZO_MARK_DOT.r}
+            className="vezo-splash-dot-pop"
           />
         </svg>
-        <span className="vezo-splash-dot absolute right-2.5 bottom-2.5 size-3 rounded-full" />
       </div>
 
       <div className="flex flex-col items-center gap-1.5">
-        <span className="vezo-splash-title text-3xl font-bold tracking-tight">
+        <span translate="no" className="vezo-splash-title text-3xl font-bold tracking-tight">
           {BRAND.name}
         </span>
         <p className="vezo-splash-slogan text-base font-medium">
