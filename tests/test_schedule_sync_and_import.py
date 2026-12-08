@@ -1463,3 +1463,102 @@ def test_expand_recurring_rules_blocks_sleep_and_expired_courses() -> None:
     assert len(warnings) == 2
     assert any("sono protegido" in w.casefold() for w in warnings)
     assert any("já encerrou" in w.casefold() for w in warnings)
+
+
+def test_extract_schedule_recovers_when_existing_schedule_distracts_llm() -> None:
+    """Agenda preenchida não pode suprimir extração de novo documento com horários concretos."""
+    from src.api.document_import import (
+        RawDocumentScheduleExtraction,
+        RawExtractedRecurringRule,
+        extract_schedule_from_document_text,
+    )
+
+    seen_payloads: list[dict[str, Any]] = []
+
+    class _DistractedOnceLLM:
+        def complete(
+            self, role: str, instructions: str, payload: dict[str, Any], schema: Any
+        ):
+            seen_payloads.append(payload)
+            if payload.get("existing_schedule"):
+                return RawDocumentScheduleExtraction(
+                    summary="Nenhum compromisso recorrente nem evento pontual identificado.",
+                    recurring_rules=[],
+                    operations=[],
+                )
+            return RawDocumentScheduleExtraction(
+                summary="Extraída disciplina Fundamentos de Redes de Computadores.",
+                recurring_rules=[
+                    RawExtractedRecurringRule(
+                        label="Fundamentos de Redes de Computadores",
+                        reason="Atividade imersiva semanal",
+                        weekdays=["wed"],
+                        start_time="18:00",
+                        end_time="19:00",
+                        start_date="2026-10-12",
+                        until_date="2026-12-19",
+                        kind="class",
+                        fixed=True,
+                        modality="remoto",
+                    )
+                ],
+                operations=[],
+            )
+
+    prefs = SessionPreferences(
+        timezone="America/Sao_Paulo",
+        sleep_start="23:00:00",
+        sleep_end="06:00:00",
+    )
+    now = datetime(2026, 12, 8, 17, 0, tzinfo=BRT)
+    # 1 ocorrência dentro da janela de 14 dias e 1 fora (25 dias à frente).
+    existing = [
+        ScheduleItemResponse(
+            item_id="rule:res:2026-12-09",
+            label="Residencia IA",
+            kind="class",
+            start=datetime(2026, 12, 9, 8, 0, tzinfo=BRT),
+            end=datetime(2026, 12, 9, 18, 0, tzinfo=BRT),
+            fixed=True,
+            modality="presencial",
+            allow_overlap=True,
+            created_at=now.isoformat(),
+            updated_at=now.isoformat(),
+        ),
+        ScheduleItemResponse(
+            item_id="rule:res:2027-01-04",
+            label="Residencia IA",
+            kind="class",
+            start=datetime(2027, 1, 4, 8, 0, tzinfo=BRT),
+            end=datetime(2027, 1, 4, 18, 0, tzinfo=BRT),
+            fixed=True,
+            modality="presencial",
+            allow_overlap=True,
+            created_at=now.isoformat(),
+            updated_at=now.isoformat(),
+        ),
+    ]
+
+    summary, ops, warnings = extract_schedule_from_document_text(
+        _DistractedOnceLLM(),  # type: ignore[arg-type]
+        filename="grade de aula.png",
+        document_text=(
+            "[Card 1]\n"
+            "Horárlo: Quarta-felra das 18:00:00 às 19:00:00\n"
+            "Fundamentos de Redes de Computadores\n"
+            "Início: 12/10/2026 Encerra: 19/12/2026"
+        ),
+        existing_items=existing,
+        preferences=prefs,
+        now=now,
+    )
+
+    assert len(seen_payloads) == 2
+    first_keys = list(seen_payloads[0].keys())
+    assert first_keys.index("document_text") < first_keys.index("existing_schedule")
+    # Janela padrão (14 dias) filtra a ocorrência distante de 2027-01-04 no 1º payload.
+    assert len(seen_payloads[0]["existing_schedule"]) == 1
+    assert seen_payloads[1]["existing_schedule"] == []
+    assert "Fundamentos de Redes" in summary
+    assert len(ops) == 2
+    assert warnings == []
