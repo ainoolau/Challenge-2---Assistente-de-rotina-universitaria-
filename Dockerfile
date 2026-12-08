@@ -10,16 +10,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     HF_HOME=/app/.cache/huggingface \
     XDG_CACHE_HOME=/app/.cache \
+    VEZO_OCR_MODEL_DIR=/app/.cache/rapidocr \
     VEZO_DB_PATH=/data/vezo.db \
     VEZO_GIT_SHA=${GIT_SHA} \
     PORT=8000
 
 WORKDIR /app
 
-# Dependências de sistema para extração multimodal (Tesseract OCR PT-BR e FFmpeg para Whisper)
+# Dependência de sistema para transcrição de áudio (FFmpeg para Whisper)
+# OCR de imagens usa RapidOCR (ONNX Runtime + modelo latin), sem Tesseract no sistema
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    tesseract-ocr \
-    tesseract-ocr-por \
     ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
@@ -42,17 +42,17 @@ COPY data/samples ./data/samples
 # Usuário não-root (UID 1000 — compatível com Hugging Face Spaces Docker SDK)
 # e diretórios graváveis para SQLite (/data) e caches de modelos (HF + Whisper)
 RUN useradd -m -u 1000 --shell /bin/bash vezo && \
-    mkdir -p /data /app/.cache/huggingface /app/.cache/whisper && \
+    mkdir -p /data /app/.cache/huggingface /app/.cache/whisper /app/.cache/rapidocr && \
     chown -R vezo:vezo /app /data
 
 USER vezo
 
-# Pré-baixa embeddings multilíngues, Cross-Encoder (reranker) e Whisper tiny no build
-# para evitar timeout no 1º acesso (ex.: proxy da Vercel). Em builds locais rápidos,
+# Pré-baixa embeddings multilíngues, Cross-Encoder (reranker), Whisper tiny e RapidOCR latin
+# no build para evitar timeout no 1º acesso (ex.: proxy da Vercel). Em builds locais rápidos,
 # use `--build-arg PRELOAD_MODELS=false`.
 ARG PRELOAD_MODELS=true
 RUN if [ "$PRELOAD_MODELS" = "true" ]; then \
-      python -c "from sentence_transformers import CrossEncoder, SentenceTransformer; SentenceTransformer('sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2'); CrossEncoder('cross-encoder/mmarco-mMiniLMv2-L12-H384-v1', device='cpu'); import whisper; whisper.load_model('tiny')"; \
+      python -c "from sentence_transformers import CrossEncoder, SentenceTransformer; SentenceTransformer('sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2'); CrossEncoder('cross-encoder/mmarco-mMiniLMv2-L12-H384-v1', device='cpu'); import whisper; whisper.load_model('tiny'); from src.data_pipeline.extractors import preaquecer_motor_ocr; preaquecer_motor_ocr()"; \
     fi
 
 EXPOSE 8000 8080

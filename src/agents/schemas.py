@@ -1,6 +1,6 @@
 """Contratos independentes do benchmark da Sprint 3."""
 
-from datetime import time
+from datetime import datetime, time
 from typing import Any, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -51,6 +51,17 @@ __all__ = [
 ]
 
 
+_WEEKDAY_PT = (
+    "Segunda-feira",
+    "Terça-feira",
+    "Quarta-feira",
+    "Quinta-feira",
+    "Sexta-feira",
+    "Sábado",
+    "Domingo",
+)
+
+
 class AgentRequest(Contract):
     run_id: str = Field(
         default_factory=lambda: "multiagent-" + uuid4().hex,
@@ -58,6 +69,7 @@ class AgentRequest(Contract):
     )
     question: str = Field(min_length=5, max_length=4000)
     timezone: str = "America/Sao_Paulo"
+    reference_time: datetime | None = None
     schedule_slots: list[ScheduleSlot] = Field(default_factory=list, max_length=500)
     study_goals: list[StudyGoal] = Field(default_factory=list, max_length=50)
     horizon: Interval | None = None
@@ -66,6 +78,19 @@ class AgentRequest(Contract):
     buffer_minutes: int = Field(default=0, ge=0, le=120)
     max_block_minutes: int = Field(default=60, ge=15, le=240)
     min_block_minutes: int = Field(default=1, ge=1, le=60)
+
+    def format_reference_time(self) -> str | None:
+        """Formata `reference_time` no fuso IANA do pedido para contexto temporal dos agentes."""
+        if self.reference_time is None:
+            return None
+        tz = ZoneInfo(self.timezone)
+        local_dt = (
+            self.reference_time.astimezone(tz)
+            if self.reference_time.tzinfo is not None
+            else self.reference_time.replace(tzinfo=tz)
+        )
+        weekday = _WEEKDAY_PT[local_dt.weekday()]
+        return f"{weekday}, {local_dt.strftime('%d/%m/%Y %H:%M')} ({self.timezone})"
 
     @field_validator("timezone")
     @classmethod

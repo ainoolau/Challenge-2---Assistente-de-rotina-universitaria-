@@ -114,6 +114,40 @@
      - Poda opcional das ~30 branches locais/remotas já mergeadas em `develop` (preservando apenas `main`, `develop` e, se desejado, a histórica `feature/task-06-embedding-domain-adaptation`).
      - Checklist de apresentação final (`14/12/2026`, `#85`): aquecer `/api/health` 2 min antes, testar QR Code multiplataforma + upload/extração + chat com abstenção `GS-12` + `.ics` + plano B Docker local.
 
+### `M-14` — Fechamento da Fase 3 (`RF-03`): `pymupdf.find_tables()` + Decisão GO no Spike A/B RapidOCR (`07/12/2026`)
+- **Parte A (entregue em produção na `feat/ocr-tables-spike`):** `src/data_pipeline/extractors.py::extrair_paginas_pdf()` agora detecta tabelas em PDFs digitais via `pagina.find_tables()`, extraindo células com `pagina.get_text("text", clip=Rect(cell))` (evitando a perda de espaços de `table.extract()`), podando colunas vazias e filtrando texto fora das tabelas no nível de linha (`get_text("dict")`, sobreposição `< 50%`). Validado nos 8 PDFs reais de `data/samples/` com `0` palavras perdidas e zero regressão em PDFs sem tabela; coberto por testes sintéticos em `tests/test_fix_lgpd_uploads_persistence.py`.
+- **Parte B (Spike A/B em `scripts/benchmark_ocr_ab.py` → `reports/relatorio_spike_ocr_ab_fase3.md`):**
+  - **Candidato:** `rapidocr` (`3.10.0`) sobre `onnxruntime` com `Rec.lang_type=LangRec.LATIN`, `Rec.ocr_version=OCRVersion.PPOCRV5`, `Rec.model_type=ModelType.MOBILE` (`latin_PP-OCRv5_rec_mobile.onnx`, `7,54 MB`) + reconstrutor geométrico `(x, y)` (cards lado a lado, tabelas com/sem bordas e linhas visuais).
+  - **Resultados (8 imagens reais + foto sintética sem texto + 25 docs em Qdrant `:memory:`):**
+    - Acentos PT-BR: `180 → 207` (`+15%`); dias da semana: `6 → 12` (corrompidos `2 → 0`, eliminando `Soxta-foira`); horários `HH:MM`: `83 → 89`; linhas Markdown em tabelas sem borda: `0 → 63`; gate anti-foto-sem-texto `PASS` em ambos.
+    - Latência CPU média/p95: `1705 ms / 2732 ms` (vs. `780 ms / 1101 ms` no Tesseract); cold start `998 ms`; RAM RSS isolada `59,6 MB` após carga / `123,7 MB` pós-lote / `451,5 MB` pico transitório (folga ampla nos `4096 MB` do Azure Container Apps).
+    - Retrieval: Golden Set mantido sem regressão (`GS-12` 100% bloqueada com margem maior `+0,0526` vs `+0,0456`) e salto expressivo no `EVAL_DATASET` (`Hit@1: 54,5% → 72,7%`, `MRR: 0,6515 → 0,8030` no bi-encoder; `Hit@1: 63,6% → 72,7%`, `Hit@3: 63,6% → 81,8%`, `MRR: 0,6818 → 0,7955` no reranker).
+  - **Decisão Go/No-Go:** **GO** para a Fase 4 (`RF-04`, `feat/ocr-migration`).
+  - **Achado de campo e conclusão da Fase 4 (`feat/ocr-migration`):**
+    1. **Arquitetura Híbrida (descoberta na escala de residência compacta com bordas pretas):** em grades muito estreitas com bordas pretas explícitas, o detector de texto puro fundia colunas vizinhas; por isso mantivemos o recorte determinístico por bordas (`_extrair_tabelas_grade_imagem`) empacotando todas as células em uma **folha de contato em lote** (`1` única inferência RapidOCR, `~3,4 s` vs `29 s` célula a célula, eliminando erros `Ri`→`R1`), e usamos reconstrução geométrica `(x, y)` (`src/data_pipeline/ocr_layout.py`, stdlib pura testável no CI leve) para imagens sem borda preta (SIGAA, banners coloridos, cards lado a lado, calendários).
+    2. **Bug de mutação de flags no RapidOCR evitado:** passar `use_det=False`/`use_cls=False` em uma chamada altera o estado da instância singleton; portanto `preaquecer_motor_ocr()` renderiza `"Vezo 2026"` em uma imagem sintética e invoca `motor(arr)` com flags padrão para pré-baixar e validar os 3 `.onnx` (`det`, `cls`, `rec latin`) em `VEZO_OCR_MODEL_DIR=/app/.cache/rapidocr` (gravável por `USER vezo`) no build do `Dockerfile`.
+    3. **Higienização completa:** removidos `pytesseract`, `tesseract-ocr`/`tesseract-ocr-por` do `Dockerfile`, `TESSERACT_CMD`/`TESSDATA_PREFIX`, `_PRESERVED_LOW_CONF_OCR_TOKEN_RE`, `_ocr_com_metricas`, remendos `'Soxta-foira'`/`'Quarteira'` do prompt e scripts obsoletos (`benchmark_ocr_ab.py`, `check_whatsapp.py`, `debug_ocr_chunks.py`).
+    4. **Correção temporal e espelho da agenda no Chat (`9892b5d`, `cccb73c`):** `AgentRequest.reference_time` passa `current_datetime` formatado aos 3 agentes (`ResearchAgent`, `AnalysisPlanningAgent`, `ValidationAgent`), `QdrantRetriever` preserva `minha_agenda_vezo.txt` no escopo privado sem enfraquecer o guardrail pré-LLM, e `schedule_sync.py` + `ingestion.py` isolam cada atividade futura em subseção `### <atividade>` (sem cortar no meio aos `128` tokens — similaridade saltou de `0,35 → 0,75`).
+
+### `M-15` — Ponto de Retomada em Casa (`RETOMAR-CASA-VEZO`) — Feedback UX Desktop, Nova Logo & Ordem de Prioridade (`07/12/2026`)
+> **Palavra-chave de resgate:** `RETOMAR-CASA-VEZO` — basta citar essa chave em uma próxima sessão para retomar exatamente daqui em ordem de prioridade.
+
+- **Ordem priorizada de retomada (rumo à entrega `11/12/2026` e apresentação `14/12/2026`):**
+  1. **`P0` — Revisão & Merge do PR atual (`feat/ocr-migration → develop`):**
+     - Revisar o PR aberto de `feat/ocr-migration` (Fases 3 + 4 + correção temporal/espelho da agenda no chat), confirmar `ci-verde` no GitHub Actions, fazer merge em `develop` e validar o deploy automático (`docker-publish.yml` → Azure Container Apps + Vercel) + `scripts/smoke_e2e.py --api-only --api-url https://vezo-iota.vercel.app/api`.
+  2. **`P1` — Pacote `UX-06` (Feedback de QA Desktop + Nova Logo Oficial Vezo, branch `feat/ux-desktop-week-and-logo`):**
+     - **Feedback real de uso no Desktop (estilo Microsoft Planner):** usuária achou o cadastro de rotina, conflitos e avisos muito intuitivo no PC, mas sentiu falta de duas melhorias na visualização semanal desktop:
+       - **Aba lateral do Assistente Vezo recolhível/expansível** no Desktop (botão explícito para fechar/recolher o painel lateral do chat quando a pessoa quer focar 100% na agenda, com botão flutuante ou no topo para reabrir instantaneamente).
+       - **Visão Semanal em grade horizontal lado a lado (`DOM–SAB` em 7 colunas na mesma linha, estilo Planner)** — especialmente quando a aba lateral estiver recolhida (ou em telas largas `xl`/`2xl`), exibindo os 7 dias da semana abertos lado a lado em vez de empilhados em 2 colunas, facilitando enxergar a semana inteira de relance.
+     - **Nova Logo Oficial do Vezo (`logo vezo.jpeg` salva na Área de Trabalho do usuário):**
+       - **Anatomia visual conferida:** ícone *squircle* (quadrado bem arredondado) em **Roxo Profundo/Vibrante** (`#4A154B`) contendo **`V.` em Limão Siciliano (`#C5F00B`)** onde a haste direita do `V` sobe em curva orgânica tipo *check* (conclusão de tarefa) + ponto circular Limão Siciliano na base direita; *wordmark* `"Vezo"` em sans-serif geométrica arredondada Bold (branco no Dark Mode / roxo escuro no Light Mode).
+       - **Onde implantar (vetorizado em SVG limpo, sem subir `.jpeg` pesado fora de `data/samples/`):** `frontend/src/components/brand/icon-art.tsx`, ícones PWA (`icon.svg` / `apple-icon` / `manifest`), cabeçalho (`app-shell`), Splash Screen e, opcionalmente, logo do portal MkDocs (`docs/`).
+     - **Micro-polimento UX (`web-design-guidelines`):** trocar `transition-all` por propriedades explícitas em `frontend/src/components/ui/badge.tsx:7`.
+  3. **`P0` — Fase 5 (`RF-05` — Release Final & Pitch `#85` até `11/12/2026` · Apresentação `14/12/2026`):**
+     - Verificação completa (`ruff`, `mypy`, todas as 17 suítes `pytest`, `frontend lint/typecheck/build`, `mkdocs build --strict`).
+     - PR e merge de release **`develop → main`**, confirmação de produção ao vivo (`smoke_e2e.py` `10/10 PASS`, `db_persistent: true`, `llm_configured: true`).
+     - Poda opcional das branches já mergeadas e ensaio do checklist da banca (`14/12/2026`: aquecer `/api/health` 2 min antes, QR Code multiplataforma, upload PDF/imagem + importação de agenda + chat com pergunta de próxima aula + abstenção `GS-12` + `.ics` + plano B Docker local).
+
 ---
 
 ## 2. Armadilhas Operacionais e Contratos Críticos
@@ -127,4 +161,4 @@
 | **Separação de Contratos** | O sistema multiagentes (`src/agents/schemas.py`) e o benchmark (`tests/benchmark_result_schema.json`) têm finalidades distintas. | Não alterar o contrato `1.0.0` do benchmark ao evoluir multiagentes/API; não comparar métricas multiagente (até 5 chunks/refinamento) diretamente com Top-3 simples da Sprint 3. |
 | **Guardrails CI / LGPD** | CI bloqueia pesos de modelos (`.bin`, `.pt`, `.pth`, `.gguf`, `.safetensors`, `.onnx`) em todo o repo, e mídias/PDFs/`>10 MB` fora de `data/samples/`. | Nunca versionar pesos, `.env`, `reports/multiagents/` ou arquivos de mídia fora de `data/samples/`. |
 | **Gabarito do Golden Set** | `tests/benchmark_llm_rag_queries.json` contém `expected_answer`, `key_facts` e `evidence`. | Scripts de inferência devem ler **somente** `query_id` e `question`. |
-| **Tesseract / FFmpeg no Windows** | Instalador do Tesseract traz apenas `eng`; `winget` do FFmpeg pode falhar. | Configurar `TESSERACT_CMD` e `TESSDATA_PREFIX` (com `por.traineddata`) e usar `imageio-ffmpeg` se necessário. |
+| **FFmpeg no Windows** | `winget` do FFmpeg pode falhar ou exigir reinício do terminal. | Instalar FFmpeg no `PATH` ou usar `imageio-ffmpeg` quando necessário para transcrição Whisper local. (OCR usa RapidOCR ONNX sem binário externo.) |

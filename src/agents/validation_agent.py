@@ -31,29 +31,39 @@ class ValidationAgent:
                 corrections_needed=violations,
                 attempt=attempt,
             )
+        ref_time = (
+            request.format_reference_time()
+            if hasattr(request, "format_reference_time")
+            else None
+        )
+        val_payload = {
+            "question": request.question,
+            "chunks": [
+                {
+                    "source_id": c.source_id,
+                    "source": c.source,
+                    "text": c.text,
+                }
+                for c in retrieval.chunks
+            ],
+            "proposal": {
+                "answer": proposal.answer,
+                "claims": [cl.model_dump() for cl in proposal.claims],
+                "limitations": proposal.limitations,
+            },
+        }
+        if ref_time:
+            val_payload["current_datetime"] = ref_time
         notes = self.llm.complete(
             "validation",
             "Audite em português a resposta e as limitations contra os trechos originais. "
             "Confira cada número, regra, data e associação de pessoa. Citação existente não comprova "
             "que a afirmação é verdadeira. Reprove qualquer afirmação sem apoio, instrução indevida, "
-            "prazo inferido ou lacuna relevante omitida. Não use conhecimento externo. "
+            "prazo inferido ou lacuna relevante omitida. Se `current_datetime` for informado, reprove "
+            "qualquer resposta que indique uma data já passada como se fosse a próxima ocorrência futura. "
+            "Não use conhecimento externo. "
             "As limitações também não podem introduzir fatos sem fonte. factual_ok só é true se tudo estiver sustentado.",
-            {
-                "question": request.question,
-                "chunks": [
-                    {
-                        "source_id": c.source_id,
-                        "source": c.source,
-                        "text": c.text,
-                    }
-                    for c in retrieval.chunks
-                ],
-                "proposal": {
-                    "answer": proposal.answer,
-                    "claims": [cl.model_dump() for cl in proposal.claims],
-                    "limitations": proposal.limitations,
-                },
-            },
+            val_payload,
             ValidationNotes,
         )
         valid = (

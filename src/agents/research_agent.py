@@ -2,7 +2,7 @@
 
 import re
 from pathlib import PureWindowsPath
-from typing import Protocol
+from typing import Any, Protocol, cast
 
 from .llm import StructuredLLM
 from .schemas import EvidenceChunk, ResearchNotes, RetrievalResult
@@ -127,6 +127,36 @@ class QdrantRetriever:
             candidate_k=self.candidate_k,
             fusion_alpha=self.fusion_alpha,
         )
+        # No escopo privado, se a consulta já passou o guardrail pré-LLM em algum documento
+        # mas o espelho da agenda (`minha_agenda_vezo.txt`) foi expulso do Top-3 por um PDF
+        # extenso, traz o melhor chunk da agenda para cruzar compromissos confirmados com o PDF
+        # sem nunca enfraquecer o bloqueio pré-LLM para perguntas fora de domínio.
+        if (
+            self.collection == "vezo_user_private"
+            and self.user_id
+            and hits
+            and max(h.score for h in hits) >= self.recommended_threshold
+            and not any(
+                PureWindowsPath(h.source.replace("/", "\\")).name
+                == "minha_agenda_vezo.txt"
+                for h in hits
+            )
+        ):
+            mirror_hits = search(
+                self.client,
+                self.model,
+                question,
+                top_k=1,
+                collection=self.collection,
+                user_id=self.user_id,
+                source="minha_agenda_vezo.txt",
+                reranker=self.reranker if self.reranker_enabled else None,
+                candidate_k=3,
+                fusion_alpha=self.fusion_alpha,
+            )
+            min_mirror_score = 0.18 if self.reranker_enabled else 0.30
+            if mirror_hits and mirror_hits[0].score >= min_mirror_score:
+                hits = [*hits[:2], mirror_hits[0]]
         return [
             EvidenceChunk(
                 source_id=f"C{i}",
@@ -153,7 +183,7 @@ class ResearchAgent:
             raise ValueError("Limiar deve ser uma similaridade finita entre -1 e 1")
         self.retriever, self.llm, self.threshold = retriever, llm, threshold
 
-    def execute(self, question):
+    def execute(self, question, reference_time: str | None = None):
         # Busca complementar apenas quando a pergunta contém duas orações interrogativas.
         # Não usa gabarito e não chama LLM antes do gate.
         parts = re.split(
@@ -201,29 +231,38 @@ class ResearchAgent:
             )
         rounds = []
         for research_attempt in range(2):
-            notes = self.llm.complete(
-                "research",
-                "Extraia fatos relevantes à pergunta explicitamente presentes nos trechos. "
-                "Preserve fatos parciais mesmo quando outra parte da pergunta não foi encontrada. "
-                "Cada fato precisa de source_id e quote literal contínua, sem paráfrase dentro de quote. "
-                "Não misture perfis de estudantes nem atribua ao usuário o perfil de um documento. "
-                "Registre as lacunas documentais em gaps. Planejamento é calculado por outro componente. "
-                "Se uma informação documental essencial faltar, additional_queries deve conter pelo menos uma busca "
-                "curta específica para encontrá-la (máximo duas); reformule com sinônimos e termos do domínio, sem inventar valores. "
-                "facts vazio somente se nenhum trecho contiver qualquer fato útil à pergunta.",
-                {
-                    "question": question,
-                    "chunks": [
-                        {
-                            "source_id": c.source_id,
-                            "source": c.source,
-                            "text": c.text,
-                        }
-                        for c in chunks
-                    ],
-                    "refinement_available": research_attempt == 0,
-                },
+            research_payload: dict[str, Any] = {
+                "question": question,
+                "chunks": [
+                    {
+                        "source_id": c.source_id,
+                        "source": c.source,
+                        "text": c.text,
+                    }
+                    for c in chunks
+                ],
+                "refinement_available": research_attempt == 0,
+            }
+            if reference_time:
+                research_payload["current_datetime"] = reference_time
+            notes = cast(
                 ResearchNotes,
+                self.llm.complete(
+                    "research",
+                    "Extraia fatos relevantes à pergunta explicitamente presentes nos trechos. "
+                    "Preserve fatos parciais mesmo quando outra parte da pergunta não foi encontrada. "
+                    "Cada fato precisa de source_id e quote literal contínua, sem paráfrase dentro de quote. "
+                    "Não misture perfis de estudantes nem atribua ao usuário o perfil de um documento. "
+                    "Se `current_datetime` for informado e a pergunta tratar de 'hoje', 'amanhã' ou 'próxima' aula/evento, "
+                    "priorize compromissos futuros em `minha_agenda_vezo.txt` e datas >= `current_datetime`, "
+                    "nunca tratando datas já passadas como a próxima ocorrência. "
+                    "Registre as lacunas documentais em gaps. Planejamento é calculado por outro componente. "
+                    "Se uma informação documental essencial faltar, additional_queries deve conter pelo menos uma busca "
+                    "curta específica para encontrá-la (máximo duas); reformule com sinônimos e termos do domínio, sem inventar valores. "
+                    "facts vazio somente se nenhum trecho contiver qualquer fato útil à pergunta.",
+                    research_payload,
+                    ResearchNotes,
+                ),
             )
             rounds.append(
                 {

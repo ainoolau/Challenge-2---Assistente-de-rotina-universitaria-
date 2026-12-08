@@ -38,7 +38,7 @@ flowchart TD
 
 | Caminho | Responsabilidade |
 | --- | --- |
-| `src/data_pipeline/extractors.py` | Extração multimodal: `extrair_texto_imagem` (Tesseract `por`, `--psm 6`), `transcrever_audio` (Whisper `tiny`, `pt`, `.ogg`/`.mp3`/`.wav`), `extrair_texto_pdf` (PyMuPDF + fallback OCR 2x), `extrair_texto_word` (`python-docx`, parágrafos e tabelas). |
+| `src/data_pipeline/extractors.py` | Extração multimodal: `extrair_texto_imagem` (RapidOCR ONNX `latin` híbrido + `ocr_layout.py`), `transcrever_audio` (Whisper `tiny`, `pt`, `.ogg`/`.mp3`/`.wav`), `extrair_texto_pdf` (PyMuPDF `find_tables()` + fallback RapidOCR 2x), `extrair_texto_word` (`python-docx`, parágrafos e tabelas). |
 | `src/data_pipeline/ingestion.py` | Ingestão completa de `data/samples/`: chunking de `500` caracteres (`overlap=50`), vetorização via `paraphrase-multilingual-MiniLM-L12-v2` (384d) e recriação/upsert na coleção `rotina_estudante_multimodal` no Qdrant (`localhost:6333`, `COSINE`). IDs determinísticos via `uuid5`. |
 | `src/data_pipeline/retrieval.py` | Módulo reutilizável de busca (`SearchHit`, `get_client`, `load_embedder`, `search`, `expected_rank`). Usa `client.query_points` (Top-3 padrão). Conecta via `QDRANT_URL` (se definida) ou disco local (`data/qdrant`). |
 | `src/agents/schemas.py` | Contratos Pydantic v2 (`extra="forbid"`, `allow_inf_nan=False`): `AgentRequest`, `Interval`, `ScheduleSlot`, `StudyGoal`, `EvidenceChunk`, `EvidenceFact`, `ResearchNotes`, `RetrievalResult`, `Claim`, `AnalysisNotes`, `PlanningProposal`, `ProposalDraft`, `ValidationNotes`, `ValidationResult`, `TraceEvent`, `RunMetrics`, `AgentRunResult`. |
@@ -59,7 +59,6 @@ flowchart TD
 | `scripts/scenarios/zero_shot.py` | Cenário 1: LLM puro via Groq ou Ollama (`urllib.request`, totalmente isolado de Qdrant/RAG). |
 | `scripts/scenarios/naive_rag.py` | Cenário 3: RAG Top-3 sem guardrail pré-LLM (usa SDK `groq` + `src/data_pipeline/retrieval.py`). |
 | `scripts/scenarios/guardrail_rag.py` | Cenário 4: RAG Top-3 com guardrail pré-LLM (`threshold=0.50`, usa SDK `groq` + `qdrant-client`). |
-| `scripts/check_whatsapp.py`, `scripts/debug_ocr_chunks.py` | Utilitários de inspeção e depuração de chunks OCR no Qdrant. |
 | `data/samples/` | Base curada e anonimizada (LGPD): 25 documentos (`DOC-01` a `DOC-25` — 9 PDFs, 1 TXT, 7 imagens, 8 áudios) catalogados em `data/samples/README.md`. |
 | `infra/docker-compose.yml` | Orquestração local dos serviços `qdrant` (`qdrant/qdrant:v1.12.1`, portas `6333`/`6334`) e `mlflow` (`v2.19.0`, porta `5000`). |
 | `tests/` | Golden Set (`benchmark_llm_rag_queries.json`), Schema (`benchmark_result_schema.json`) e suítes `pytest` (`test_smoke.py`, `test_qdrant_smoke.py`, `test_retrieval.py`, `test_benchmark_golden_set.py`, `test_zero_shot.py`, `test_guardrail_rag.py`, `test_multiagents.py`). |
@@ -78,13 +77,12 @@ flowchart TD
 
 - **Python:** `>=3.11,<3.12` (**obrigatório 3.11.x**; versões `>=3.12` têm incompatibilidades com dependências de IA).
 - **Docker & Docker Compose v2:** necessários para Qdrant (`localhost:6333`) e MLflow (`localhost:5000`).
-- **Tesseract OCR** (apenas para ingestão de imagens/PDFs escaneados): pacote com idioma português (`por`). No Windows, pode exigir `TESSERACT_CMD` e `TESSDATA_PREFIX`.
-- **FFmpeg** (apenas para transcrição de áudio com Whisper).
+- **FFmpeg** (apenas para transcrição de áudio com Whisper). OCR usa **RapidOCR (`onnxruntime`, modelo `latin`)** sem dependência de binário externo no SO.
 
 ### Dependências Python
 
-- **Declaradas em `pyproject.toml`:** `pydantic>=2.6.0`, `jsonschema>=4.18.0`, `qdrant-client>=1.8.0`, `sentence-transformers>=2.5.0`, `langchain-text-splitters>=0.0.1`, `pytesseract>=0.3.10`, `Pillow>=10.2.0`, `openai-whisper>=20231117`, `fastapi>=0.110.0`, `uvicorn>=0.28.0`, `python-multipart>=0.0.9`, `PyMuPDF`, `python-docx`, `mlflow>=2.11.0`.
-- **Declaradas em `requirements.txt` (usadas na ingestão/testes):** `PyMuPDF`, `python-docx`, `python-dotenv`, `pytesseract`, `Pillow`, `openai-whisper`, `sentence-transformers`, `qdrant-client`, `pytest`, `jsonschema>=4.18.0`.
+- **Declaradas em `pyproject.toml`:** `pydantic>=2.6.0`, `jsonschema>=4.18.0`, `qdrant-client>=1.8.0`, `sentence-transformers>=2.5.0`, `langchain-text-splitters>=0.0.1`, `rapidocr>=3.0.0`, `onnxruntime>=1.18.0`, `Pillow>=10.2.0`, `openai-whisper>=20231117`, `fastapi>=0.110.0`, `uvicorn>=0.28.0`, `python-multipart>=0.0.9`, `PyMuPDF`, `python-docx`, `mlflow>=2.11.0`.
+- **Declaradas em `requirements.txt` (usadas na ingestão/testes):** `PyMuPDF`, `python-docx`, `python-dotenv`, `rapidocr>=3.0.0`, `onnxruntime>=1.18.0`, `Pillow`, `openai-whisper`, `sentence-transformers`, `qdrant-client`, `pytest`, `jsonschema>=4.18.0`.
 - **Extras de desenvolvimento / CI:** `pytest>=8.0.0`, `pytest-mock`, `pytest-asyncio`, `ruff>=0.3.0`, `mypy`, `httpx>=0.27.0`.
 - **Observação:** Os scripts `scripts/scenarios/naive_rag.py` e `scripts/scenarios/guardrail_rag.py` importam o SDK `groq` (`pip install groq`), que não está listado em `pyproject.toml` nem em `requirements.txt`. Já `zero_shot.py` e `src/agents/llm.py` usam apenas `urllib.request`.
 
@@ -92,14 +90,14 @@ flowchart TD
 
 - **Embeddings:** `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (384d) + Cross-Encoder Reranker opcional `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1` (`VEZO_ENABLE_RERANKER=true`, `alpha=0.50`, limiar `0.24`).
 - **LLM (Benchmark e Multiagentes):** `openai/gpt-oss-20b` via **Groq** (`temperature=0`, `seed=42`, `max_completion_tokens=2048`, `reasoning_effort="low"`, `include_reasoning=False`). `zero_shot.py` também suporta **Ollama** local (`POST /api/chat`).
-- **STT / OCR:** `whisper` (`tiny`, `language="pt"`) e `tesseract` (`lang="por"`, `--psm 6`).
+- **STT / OCR:** `whisper` (`tiny`, `language="pt"`) e `rapidocr` (`onnxruntime`, `latin_PP-OCRv5_rec_mobile`).
 
 ### Variáveis de Ambiente Principais
 
 - `GROQ_API_KEY`: chave Groq (apenas em `.env` local ou ambiente; **nunca versionar**).
 - `QDRANT_URL` / `QDRANT_API_KEY`: URL do servidor Qdrant (ex.: `http://localhost:6333`) e chave opcional.
 - `QDRANT_PATH` / `QDRANT_COLLECTION`: caminho local (padrão `data/qdrant`) e coleção (padrão `rotina_estudante_multimodal`).
-- `TESSERACT_CMD` / `TESSDATA_PREFIX`: caminhos do Tesseract OCR no Windows.
+- `VEZO_OCR_MODEL_DIR`: diretório opcional para cache dos modelos ONNX do RapidOCR (padrão `/app/.cache/rapidocr` no Docker).
 - `ZERO_SHOT_MODEL` / `OLLAMA_HOST`: configuração opcional do Cenário 1 com Ollama.
 - `MLFLOW_TRACKING_URI`: servidor MLflow (`http://localhost:5000`).
 

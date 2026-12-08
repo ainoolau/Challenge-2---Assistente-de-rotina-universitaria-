@@ -12,7 +12,7 @@
 
 ## 0. Por que Azure Container Apps + GHCR (e não PaaS de 512 MB)?
 
-O backend do Vezo executa **PyTorch CPU + `paraphrase-multilingual-MiniLM-L12-v2` + Cross-Encoder Reranker (`mmarco-mMiniLMv2-L12-H384-v1`) + Whisper `tiny` + Tesseract OCR**. Esse conjunto exige ~1,2–2,2 GB de RAM em runtime — derrubando planos gratuitos limitados a 512 MB (erro OOM / 502).
+O backend do Vezo executa **PyTorch CPU + `paraphrase-multilingual-MiniLM-L12-v2` + Cross-Encoder Reranker (`mmarco-mMiniLMv2-L12-H384-v1`) + Whisper `tiny` + RapidOCR (`onnxruntime`, `latin`)**. Esse conjunto exige ~1,3–2,3 GB de RAM em runtime — derrubando planos gratuitos limitados a 512 MB (erro OOM / 502).
 
 Com **Azure for Students (US$ 100/ano sem cartão via e-mail institucional UnB)** + **Azure Container Apps (plano Consumption)**:
 

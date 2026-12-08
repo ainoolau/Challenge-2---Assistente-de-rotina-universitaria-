@@ -2968,10 +2968,12 @@ def create_app(
         busy_slots = _items_to_all_busy_slots(items)
         fixed_conflicts = detect_input_conflicts(_items_to_fixed_slots(items))
 
+        now_utc = clock()
         try:
             agent_req = AgentRequest(
                 question=payload.question,
                 timezone=prefs.timezone,
+                reference_time=now_utc,
                 schedule_slots=busy_slots,
                 study_goals=payload.study_goals,
                 horizon=payload.horizon,
@@ -3000,10 +3002,10 @@ def create_app(
                 await run_in_threadpool(
                     syncer.sync,
                     session_id=session.session_id,
-                    items=single_items,
+                    items=items,
                     goals=list(goals_by_id.values()),
                     preferences=prefs,
-                    now=clock(),
+                    now=now_utc,
                     rules=rules,
                 )
             except Exception as exc:
