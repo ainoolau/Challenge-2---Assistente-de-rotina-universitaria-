@@ -14,9 +14,12 @@ import {
   MessageSquareText,
   Moon,
   MoreVertical,
+  PanelRightClose,
+  PanelRightOpen,
   Plus,
   RefreshCw,
   Shuffle,
+  Sparkles,
   X,
 } from "lucide-react";
 import Link from "next/link";
@@ -39,6 +42,13 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ApiError, api, isApiError } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -151,46 +161,117 @@ function buildDayTimeline(
   return entries;
 }
 
+const DESKTOP_CHAT_STORAGE_KEY = "vezo:desktop-chat-open";
+const DESKTOP_CHAT_PANEL_ID = "vezo-desktop-chat";
+
 /**
- * Dashboard de Rotina (TASK-F1-05 / #48).
- * Desktop (>= 1024px): Rotina (~62%) + Chat (~38%) lado a lado.
+ * Dashboard de Rotina (TASK-F1-05 / #48 + UX-06).
+ * Desktop (>= 1024px): Rotina (~62%) + Chat (~38%) lado a lado, com painel do Chat
+ * recolhível para expandir a agenda semanal em 7 colunas lado a lado (DOM–SAB).
  * Sem sessão: exibe card único centralizado de boas-vindas (sem duplicação).
- * Mobile (< 1024px): apenas a Rotina; o chat fica na aba "Assistente".
+ * Mobile (< 1024px): apenas a Rotina (layout 100% preservado); o chat fica na aba "Assistente".
  */
 export function DashboardView() {
   const { state } = useSession();
+  const [desktopChatOpen, setDesktopChatOpen] = useState(true);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(DESKTOP_CHAT_STORAGE_KEY);
+      if (saved === "0") {
+        // Sincroniza preferência salva do usuário após hidratação sem mismatch SSR.
+        const sync = window.setTimeout(() => setDesktopChatOpen(false), 0);
+        return () => window.clearTimeout(sync);
+      }
+    } catch {
+      // Ambientes sem localStorage mantêm o painel aberto por padrão.
+    }
+  }, []);
+
+  const toggleDesktopChat = useCallback(() => {
+    setDesktopChatOpen((open) => {
+      const next = !open;
+      try {
+        window.localStorage.setItem(DESKTOP_CHAT_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // Ignora indisponibilidade de storage.
+      }
+      return next;
+    });
+  }, []);
 
   if (state.status === "anonymous") {
     return (
       <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center px-4 py-8 lg:py-12">
-        <RoutinePanel />
+        <RoutinePanel desktopChatOpen={true} />
       </div>
     );
   }
 
   return (
-    <div className="grid flex-1 grid-cols-1 gap-6 px-3.5 py-5 sm:px-4 sm:py-6 lg:grid-cols-[minmax(0,1fr)_minmax(22rem,38%)] lg:gap-0 lg:p-0">
-      <RoutinePanel />
+    <div
+      className={cn(
+        "grid flex-1 grid-cols-1 gap-6 px-3.5 py-5 sm:px-4 sm:py-6 lg:gap-0 lg:p-0",
+        desktopChatOpen
+          ? "lg:grid-cols-[minmax(0,1fr)_minmax(22rem,38%)]"
+          : "lg:grid-cols-1",
+      )}
+    >
+      <RoutinePanel
+        desktopChatOpen={desktopChatOpen}
+        onToggleDesktopChat={toggleDesktopChat}
+      />
       <aside
+        id={DESKTOP_CHAT_PANEL_ID}
         aria-label="Assistente"
-        className="hidden min-w-0 bg-card lg:block lg:border-l lg:border-border"
+        aria-hidden={!desktopChatOpen}
+        className={cn(
+          "hidden min-w-0 bg-card lg:border-l lg:border-border",
+          desktopChatOpen ? "lg:block" : "lg:hidden",
+        )}
       >
         <div className="sticky top-16 flex h-[calc(100dvh-4rem)] flex-col overflow-hidden px-5 py-4">
-          <ChatPanel className="min-h-0 flex-1" />
+          <ChatPanel
+            className="min-h-0 flex-1"
+            headerAction={
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={toggleDesktopChat}
+                aria-expanded={desktopChatOpen}
+                aria-controls={DESKTOP_CHAT_PANEL_ID}
+                title="Recolher Assistente e expandir semana em 7 colunas"
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <PanelRightClose aria-hidden />
+                Recolher
+              </Button>
+            }
+          />
         </div>
       </aside>
     </div>
   );
 }
 
-function RoutinePanel() {
+function RoutinePanel({
+  desktopChatOpen,
+  onToggleDesktopChat,
+}: {
+  desktopChatOpen: boolean;
+  onToggleDesktopChat?: () => void;
+}) {
   const { state, refresh } = useSession();
   const todayFormatted = useTodayLabel();
 
   return (
     <section
       aria-labelledby="rotina-titulo"
-      className="flex min-w-0 flex-col gap-4 sm:gap-5 lg:px-8 lg:py-8"
+      className={cn(
+        "flex min-w-0 flex-col gap-4 sm:gap-5",
+        desktopChatOpen ? "lg:px-8 lg:py-8" : "lg:px-6 lg:py-6 xl:px-8",
+      )}
     >
       {state.status !== "authenticated" ? (
         <header className="flex flex-col gap-1">
@@ -226,6 +307,8 @@ function RoutinePanel() {
         <AuthenticatedRoutine
           todayFormatted={todayFormatted}
           sessionTimezone={state.session.preferences.timezone}
+          desktopChatOpen={desktopChatOpen}
+          onToggleDesktopChat={onToggleDesktopChat}
           onSessionExpired={() => void refresh()}
         />
       ) : null}
@@ -236,10 +319,14 @@ function RoutinePanel() {
 function AuthenticatedRoutine({
   todayFormatted,
   sessionTimezone,
+  desktopChatOpen,
+  onToggleDesktopChat,
   onSessionExpired,
 }: {
   todayFormatted: string;
   sessionTimezone: string;
+  desktopChatOpen: boolean;
+  onToggleDesktopChat?: () => void;
   onSessionExpired: () => void;
 }) {
   const todayKey = useTodayKey(sessionTimezone);
@@ -286,6 +373,7 @@ function AuthenticatedRoutine({
     endTime: "10:00",
   });
   const [reallocateOpen, setReallocateOpen] = useState(false);
+  const [plannerSheetOpen, setPlannerSheetOpen] = useState(false);
   const [feedback, setFeedback] = useState<BannerFeedback | null>(null);
   const [exportingIcs, setExportingIcs] = useState(false);
 
@@ -514,6 +602,14 @@ function AuthenticatedRoutine({
       const saved = await api.goals.create(goal);
       setGoals((prev) => prev.map((g) => (g.goal_id === goal.goal_id ? saved : g)));
       window.dispatchEvent(new Event("vezo:goals-updated"));
+      if (!plannerSheetOpen) {
+        setFeedback({
+          variant: "success",
+          title: `Meta “${saved.title}” salva`,
+          description:
+            "Abra Planejar no topo para otimizar a semana e encaixar blocos de estudo nos seus horários livres.",
+        });
+      }
     } catch (err) {
       setGoals((prev) => prev.filter((g) => g.goal_id !== goal.goal_id));
       setOptimizeError(
@@ -599,6 +695,7 @@ function AuthenticatedRoutine({
       const proposal = await api.schedule.optimize(request);
       setPendingProposal(proposal);
       setLastRequest({ type: "optimize", payload: request });
+      setPlannerSheetOpen(false);
       setFeedback(null);
     } catch (err) {
       const apiErr = isApiError(err)
@@ -779,6 +876,7 @@ function AuthenticatedRoutine({
     viewMode === "hoje" ? freeWindowsByView.hoje : freeWindowsByView.semana;
   const sleepStart = schedule.preferences.sleep_start.slice(0, 5);
   const sleepEnd = schedule.preferences.sleep_end.slice(0, 5);
+  const isPlannerDesktop = !desktopChatOpen && focusedWeekDay === "all";
 
   function toggleFreeWindowsForActiveView() {
     if (viewMode === "mes") return;
@@ -802,13 +900,58 @@ function AuthenticatedRoutine({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {onToggleDesktopChat ? (
+            <Button
+              type="button"
+              variant={desktopChatOpen ? "outline" : "secondary"}
+              onClick={onToggleDesktopChat}
+              aria-expanded={desktopChatOpen}
+              aria-controls={DESKTOP_CHAT_PANEL_ID}
+              title={
+                desktopChatOpen
+                  ? "Recolher painel do Assistente e ver a semana em 7 colunas"
+                  : "Reabrir painel lateral do Assistente Vezo"
+              }
+              className="hidden min-h-11 shrink-0 lg:inline-flex"
+            >
+              {desktopChatOpen ? (
+                <>
+                  <PanelRightClose aria-hidden />
+                  Recolher chat
+                </>
+              ) : (
+                <>
+                  <PanelRightOpen aria-hidden />
+                  Assistente
+                </>
+              )}
+            </Button>
+          ) : null}
+
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setPlannerSheetOpen(true)}
+            aria-expanded={plannerSheetOpen}
+            title="Metas de estudo, Otimizar semana e Registrar imprevisto"
+            className="min-h-11 shrink-0"
+          >
+            <Sparkles aria-hidden />
+            <span>Planejar</span>
+            {goals.length > 0 ? (
+              <Badge className="bg-highlight px-1.5 font-mono text-[0.7rem] font-semibold text-highlight-foreground tabular-nums">
+                {goals.length}
+              </Badge>
+            ) : null}
+          </Button>
+
           <Button
             type="button"
             onClick={() => openCreateDialog(anchorDateKey)}
             className="min-h-11 shrink-0"
           >
             <Plus aria-hidden />
-            Novo compromisso
+            Novo
           </Button>
 
           <div ref={actionsMenuRef} className="relative">
@@ -1169,130 +1312,209 @@ function AuthenticatedRoutine({
             </div>
           </div>
 
-          {/* Grade semanal de cartões responsivos */}
+          {/* Grade semanal de cartões responsivos (Mobile inalterado; Desktop expandido = 7 colunas estilo Planner) */}
           <div
             className={cn(
-              "grid min-w-0 gap-3",
-              focusedWeekDay === "all" ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1",
+              "min-w-0",
+              isPlannerDesktop && "lg:overflow-x-auto lg:pb-1 xl:overflow-x-visible xl:pb-0",
             )}
           >
-            {visibleWeekKeys.map((dayKey) => {
-              const header = formatDayHeader(dayKey);
-              const dayItems = itemsByDay[dayKey] ?? [];
-              const dayDisruptions = disruptionsByDay[dayKey] ?? [];
-              const dayProposed = proposedByDay[dayKey] ?? [];
-              const dayFree = freeWindowsByDay[dayKey] ?? [];
-              const totalMins = computeOccupiedMinutes(dayItems);
-              const load = getDayLoad(totalMins);
-              const isToday = dayKey === todayKey;
-              const isPastDay = dayKey < todayKey;
+            <div
+              className={cn(
+                "grid min-w-0 gap-3",
+                focusedWeekDay === "all"
+                  ? isPlannerDesktop
+                    ? "grid-cols-1 md:grid-cols-2 lg:min-w-[68rem] lg:grid-cols-7 lg:gap-2 xl:min-w-0 xl:gap-2.5"
+                    : "grid-cols-1 md:grid-cols-2"
+                  : "grid-cols-1",
+              )}
+            >
+              {visibleWeekKeys.map((dayKey) => {
+                const header = formatDayHeader(dayKey);
+                const dayItems = itemsByDay[dayKey] ?? [];
+                const dayDisruptions = disruptionsByDay[dayKey] ?? [];
+                const dayProposed = proposedByDay[dayKey] ?? [];
+                const dayFree = freeWindowsByDay[dayKey] ?? [];
+                const totalMins = computeOccupiedMinutes(dayItems);
+                const load = getDayLoad(totalMins);
+                const isToday = dayKey === todayKey;
+                const isPastDay = dayKey < todayKey;
 
-              return (
-                <Card
-                  key={dayKey}
-                  className={cn(
-                    "min-w-0 [--card-spacing:--spacing(3.5)] sm:[--card-spacing:--spacing(4)]",
-                    isToday && "border-primary/60 ring-1 ring-primary/20",
-                    isPastDay && "opacity-75",
-                  )}
-                >
-                  <CardHeader className="pb-2">
-                    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <CardTitle className="truncate text-sm font-semibold">
-                          {header.weekdayShort} ·{" "}
-                          <span className="font-mono tabular-nums">{header.dayMonth}</span>
-                        </CardTitle>
-                        {isToday ? (
-                          <Badge className="bg-highlight font-semibold text-highlight-foreground">
-                            Hoje
-                          </Badge>
-                        ) : null}
-                        {isPastDay ? <Badge variant="outline">Passado</Badge> : null}
+                return (
+                  <Card
+                    key={dayKey}
+                    className={cn(
+                      "min-w-0 [--card-spacing:--spacing(3.5)] sm:[--card-spacing:--spacing(4)]",
+                      isPlannerDesktop && "lg:h-full lg:[--card-spacing:--spacing(2.5)]",
+                      isToday && "border-primary/60 ring-1 ring-primary/20",
+                      isPastDay && "opacity-75",
+                    )}
+                  >
+                    <CardHeader className={cn("pb-2", isPlannerDesktop && "lg:pb-1.5")}>
+                      <div
+                        className={cn(
+                          "flex min-w-0 flex-wrap items-center justify-between gap-2",
+                          isPlannerDesktop && "lg:flex-nowrap lg:gap-1",
+                        )}
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <CardTitle
+                            className={cn(
+                              "truncate text-sm font-semibold",
+                              isPlannerDesktop && "lg:text-xs",
+                            )}
+                          >
+                            {header.weekdayShort} ·{" "}
+                            <span className="font-mono tabular-nums">{header.dayMonth}</span>
+                          </CardTitle>
+                          {isToday ? (
+                            <Badge
+                              className={cn(
+                                "bg-highlight font-semibold text-highlight-foreground",
+                                isPlannerDesktop && "lg:hidden",
+                              )}
+                            >
+                              Hoje
+                            </Badge>
+                          ) : null}
+                          {isPastDay ? (
+                            <Badge
+                              variant="outline"
+                              className={isPlannerDesktop ? "lg:hidden" : undefined}
+                            >
+                              Passado
+                            </Badge>
+                          ) : null}
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {load.level === "intensa" || load.level === "sobrecarga" ? (
+                            <Badge
+                              variant={load.badgeVariant}
+                              className={isPlannerDesktop ? "lg:hidden" : undefined}
+                            >
+                              {load.label}
+                            </Badge>
+                          ) : null}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            onClick={() => openCreateDialog(dayKey)}
+                            aria-label={`Adicionar compromisso em ${header.dayMonth}`}
+                          >
+                            <Plus aria-hidden />
+                          </Button>
+                        </div>
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {load.level === "intensa" || load.level === "sobrecarga" ? (
-                          <Badge variant={load.badgeVariant}>{load.label}</Badge>
-                        ) : null}
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          onClick={() => openCreateDialog(dayKey)}
-                          aria-label={`Adicionar compromisso em ${header.dayMonth}`}
-                        >
-                          <Plus aria-hidden />
-                        </Button>
-                      </div>
-                    </div>
-                  </CardHeader>
+                      {isPlannerDesktop &&
+                      (isToday ||
+                        isPastDay ||
+                        load.level === "intensa" ||
+                        load.level === "sobrecarga") ? (
+                        <div className="hidden flex-wrap items-center gap-1 pt-1 lg:flex">
+                          {isToday ? (
+                            <Badge className="h-4 bg-highlight px-1.5 text-[0.65rem] font-semibold text-highlight-foreground">
+                              Hoje
+                            </Badge>
+                          ) : null}
+                          {isPastDay ? (
+                            <Badge variant="outline" className="h-4 px-1.5 text-[0.65rem]">
+                              Passado
+                            </Badge>
+                          ) : null}
+                          {load.level === "intensa" || load.level === "sobrecarga" ? (
+                            <Badge
+                              variant={load.badgeVariant}
+                              className="h-4 px-1.5 text-[0.65rem]"
+                            >
+                              {load.label}
+                            </Badge>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </CardHeader>
 
-                  <CardContent className="flex min-w-0 flex-col gap-2">
-                    {(() => {
-                      const timeline = buildDayTimeline(
-                        dayKey,
-                        dayItems,
-                        dayDisruptions,
-                        dayProposed,
-                        dayFree,
-                        showFreeWindows,
-                      );
-                      if (timeline.length === 0) {
-                        return (
-                          <p className="rounded-md border border-dashed px-3 py-3 text-center text-xs text-muted-foreground">
-                            Sem compromissos neste dia.
-                          </p>
+                    <CardContent
+                      className={cn(
+                        "flex min-w-0 flex-col gap-2",
+                        isPlannerDesktop && "lg:gap-1.5",
+                      )}
+                    >
+                      {(() => {
+                        const timeline = buildDayTimeline(
+                          dayKey,
+                          dayItems,
+                          dayDisruptions,
+                          dayProposed,
+                          dayFree,
+                          showFreeWindows,
                         );
-                      }
-                      return timeline.map((entry) => {
-                        if (entry.kind === "item") {
+                        if (timeline.length === 0) {
                           return (
-                            <ScheduleSlotCard
-                              key={entry.key}
-                              item={entry.item}
-                              timeZone={timeZone}
-                              hasConflict={itemHasConflict(entry.item, conflicts)}
-                              isPast={
-                                nowMs > 0 && new Date(entry.item.end).getTime() <= nowMs
-                              }
-                              onSelect={openEditDialog}
-                            />
+                            <p
+                              className={cn(
+                                "rounded-md border border-dashed px-3 py-3 text-center text-xs text-muted-foreground",
+                                isPlannerDesktop && "lg:px-2 lg:py-4 lg:text-[0.72rem]",
+                              )}
+                            >
+                              Sem compromissos neste dia.
+                            </p>
                           );
                         }
-                        if (entry.kind === "disruption") {
+                        return timeline.map((entry) => {
+                          if (entry.kind === "item") {
+                            return (
+                              <ScheduleSlotCard
+                                key={entry.key}
+                                item={entry.item}
+                                timeZone={timeZone}
+                                hasConflict={itemHasConflict(entry.item, conflicts)}
+                                isPast={
+                                  nowMs > 0 && new Date(entry.item.end).getTime() <= nowMs
+                                }
+                                plannerDesktop={isPlannerDesktop}
+                                onSelect={openEditDialog}
+                              />
+                            );
+                          }
+                          if (entry.kind === "disruption") {
+                            return (
+                              <ProposedDisruptionCard
+                                key={entry.key}
+                                slot={entry.slot}
+                                timeZone={timeZone}
+                                plannerDesktop={isPlannerDesktop}
+                              />
+                            );
+                          }
+                          if (entry.kind === "proposed") {
+                            return (
+                              <ProposedSlotCard
+                                key={entry.key}
+                                block={entry.block}
+                                timeZone={timeZone}
+                                plannerDesktop={isPlannerDesktop}
+                              />
+                            );
+                          }
                           return (
-                            <ProposedDisruptionCard
+                            <FreeWindowCard
                               key={entry.key}
-                              slot={entry.slot}
+                              window={entry.window}
                               timeZone={timeZone}
+                              plannerDesktop={isPlannerDesktop}
+                              onQuickAdd={openCreateFromFreeWindow}
                             />
                           );
-                        }
-                        if (entry.kind === "proposed") {
-                          return (
-                            <ProposedSlotCard
-                              key={entry.key}
-                              block={entry.block}
-                              timeZone={timeZone}
-                            />
-                          );
-                        }
-                        return (
-                          <FreeWindowCard
-                            key={entry.key}
-                            window={entry.window}
-                            timeZone={timeZone}
-                            onQuickAdd={openCreateFromFreeWindow}
-                          />
-                        );
-                      });
-                    })()}
-
-                  </CardContent>
-                </Card>
-              );
-            })}
+                        });
+                      })()}
+                    </CardContent>
+                  </Card>
+                );
+              })}
+            </div>
           </div>
 
           {/* Rodapé único discreto de sono protegido na Visão Semana */}
@@ -1541,26 +1763,54 @@ function AuthenticatedRoutine({
         </TabsContent>
       </Tabs>
 
-      {/* Painel de Prioridades e Metas de Estudo */}
-      <GoalsPanel
-        goals={goals}
-        timeZone={timeZone}
-        anchorDateKey={anchorDateKey}
-        isPastWeek={planningWindow.isPastWeek}
-        optimizing={optimizing}
-        optimizeError={optimizeError}
-        onAddGoal={(goal) => void handleAddGoal(goal)}
-        onRemoveGoal={(goalId) => void handleRemoveGoal(goalId)}
-        onOptimize={() => void handleOptimizeWeek()}
-        onOpenReallocate={() => setReallocateOpen(true)}
-      />
+      {/* Drawer de Metas de estudo, Otimização e Imprevistos (acessível direto do topo) */}
+      <Sheet open={plannerSheetOpen} onOpenChange={setPlannerSheetOpen}>
+        <SheetContent
+          side="right"
+          className="w-full gap-0 overflow-y-auto overscroll-contain sm:max-w-md"
+        >
+          <SheetHeader className="border-b pb-3 pr-12">
+            <SheetTitle className="flex items-center gap-2">
+              <Sparkles aria-hidden className="size-4 text-primary" />
+              Metas &amp; Otimização
+            </SheetTitle>
+            <SheetDescription>
+              Cadastre metas de estudo ou entregas para o Vezo distribuir nos seus espaços livres,
+              ou registre um imprevisto sem mover compromissos fixos.
+            </SheetDescription>
+          </SheetHeader>
+          <div className="p-4">
+            <GoalsPanel
+              embedded
+              goals={goals}
+              timeZone={timeZone}
+              anchorDateKey={anchorDateKey}
+              isPastWeek={planningWindow.isPastWeek}
+              optimizing={optimizing}
+              optimizeError={optimizeError}
+              onAddGoal={(goal) => void handleAddGoal(goal)}
+              onRemoveGoal={(goalId) => void handleRemoveGoal(goalId)}
+              onOptimize={() => void handleOptimizeWeek()}
+              onOpenReallocate={() => {
+                setPlannerSheetOpen(false);
+                setReallocateOpen(true);
+              }}
+            />
+          </div>
+        </SheetContent>
+      </Sheet>
 
-      {/* Modal CRUD de Compromissos e Metas/Provas com Prazo */}
+      {/* Modal CRUD de Compromissos e Metas de Estudo */}
       <ScheduleItemDialog
         open={itemDialogOpen}
         onOpenChange={setItemDialogOpen}
         preferences={schedule.preferences}
         editingItem={editingItem}
+        editingRule={
+          editingItem?.rule_id
+            ? (schedule.rules?.find((rule) => rule.rule_id === editingItem.rule_id) ?? null)
+            : null
+        }
         initialDraft={itemDraft}
         onAddGoal={(goal) => void handleAddGoal(goal)}
         onSaved={(msg) => {

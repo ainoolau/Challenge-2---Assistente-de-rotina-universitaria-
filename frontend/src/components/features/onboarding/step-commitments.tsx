@@ -599,6 +599,26 @@ function CommitmentEditor({
         </div>
       </div>
 
+      {draft.recurrenceMode === "weekly" && draft.weekdays.length >= 2 ? (
+        <FlexibleDaysOverrideSection
+          weekdays={draft.weekdays}
+          enabled={Boolean(draft.hasFlexibleDays)}
+          overrides={draft.dayOverrides ?? {}}
+          defaults={defaultOverrideFrom(draft)}
+          onToggleEnabled={handleToggleFlexible}
+          onChangeOverride={(code, next) =>
+            patch({
+              dayOverrides: {
+                ...(draft.dayOverrides ?? {}),
+                [code]: next,
+              },
+            })
+          }
+          error={errors.dayOverrides}
+          errorId={ids.overridesError}
+        />
+      ) : null}
+
       <ChoiceGroup
         name={`modality-${initial.id}`}
         legend={draft.hasFlexibleDays ? "Modalidade padrão" : "Modalidade"}
@@ -667,26 +687,6 @@ function CommitmentEditor({
             </FieldMessage>
           </div>
         </div>
-      ) : null}
-
-      {draft.recurrenceMode === "weekly" && draft.weekdays.length >= 2 ? (
-        <FlexibleDaysOverrideSection
-          weekdays={draft.weekdays}
-          enabled={Boolean(draft.hasFlexibleDays)}
-          overrides={draft.dayOverrides ?? {}}
-          defaults={defaultOverrideFrom(draft)}
-          onToggleEnabled={handleToggleFlexible}
-          onChangeOverride={(code, next) =>
-            patch({
-              dayOverrides: {
-                ...(draft.dayOverrides ?? {}),
-                [code]: next,
-              },
-            })
-          }
-          error={errors.dayOverrides}
-          errorId={ids.overridesError}
-        />
       ) : null}
 
       <label
