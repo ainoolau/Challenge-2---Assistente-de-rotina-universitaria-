@@ -710,12 +710,21 @@ _PURE_CALENDAR_GRID_LINE_RE = re.compile(r"^[\d\sDSTQdstq]+$")
 
 # Gate determinístico anti-ementa (M-12): distingue horários/datas concretas de agenda
 # de cargas horárias ("60h", "90h") e códigos de semestre ("2026/2") típicos de ementas.
+_SPOKEN_HOUR_WORD_PATTERN = (
+    r"(?:meio-?dia|meia-?noite|"
+    r"uma|duas|tr[êe]s|quatro|cinco|seis|sete|oito|nove|dez|"
+    r"onze|doze|treze|catorze|quatorze|quinze|dezesseis|"
+    r"dezessete|dezoito|dezenove|vinte(?:\s+e\s+(?:um|uma|dois|duas|tr[êe]s))?)"
+)
 _CONCRETE_CLOCK_TIME_RE = re.compile(
     r"(?i)(?:"
     r"(?<!\d)(?:[01]?\d|2[0-3]):[0-5]\d(?!\d)"
     r"|(?<!\d)(?:[01]?\d|2[0-3])h[0-5]\d(?!\d)"
     r"|(?<!\d)(?:[01]?\d|2[0-3])h(?:[0-5]\d)?\s*(?:[-–—]|[àa]s?)\s*(?:[01]?\d|2[0-3])(?:h(?:[0-5]\d)?|:[0-5]\d)?(?!\d)"
-    r"|\b(?:[àa]s|das)\s+(?:[01]?\d|2[0-3])h(?:[0-5]\d)?\b"
+    r"|\b(?:[àa]s?|[àa]|das)\s+(?:[01]?\d|2[0-3])\s*(?:h(?:oras?)?(?:[0-5]\d)?|:[0-5]\d)\b"
+    r"|\b(?:[àa]s?|[àa]|das|ao)\s+"
+    + _SPOKEN_HOUR_WORD_PATTERN
+    + r"(?:\s+horas?|\s+e\s+(?:meia|quinze|trinta|quarenta(?:\s+e\s+cinco)?))?\b"
     r")"
 )
 _CONCRETE_DATE_RE = re.compile(

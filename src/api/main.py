@@ -2751,18 +2751,19 @@ def create_app(
         except Exception as exc:
             raw_msg = str(exc)
             if "429" in raw_msg:
-                detail = (
-                    "Limite temporário do provedor de IA (HTTP 429). "
-                    "Aguarde alguns segundos e tente novamente; nenhuma agenda foi alterada."
-                )
-            else:
-                detail = (
-                    "Não foi possível interpretar a alteração na agenda no momento; "
-                    "nenhuma agenda foi alterada."
-                )
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=(
+                        "Limite temporário do provedor de IA (HTTP 429). "
+                        "Aguarde alguns segundos e tente novamente; nenhuma agenda foi alterada."
+                    ),
+                ) from exc
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=detail,
+                detail=(
+                    "Não foi possível interpretar a alteração na agenda no momento; "
+                    "nenhuma agenda foi alterada."
+                ),
             ) from exc
 
         store_dep.append_chat_message(
@@ -3049,19 +3050,20 @@ def create_app(
         if result.status == "error":
             raw_msg = result.error.get("message") if result.error else None
             if raw_msg and "HTTP 429" in raw_msg:
-                detail_msg = (
-                    "O assistente atingiu temporariamente o limite de consultas do "
-                    "provedor de IA (HTTP 429). Aguarde alguns segundos e tente "
-                    "novamente; nenhuma resposta foi inventada e nenhuma agenda foi alterada."
-                )
-            else:
-                detail_msg = (
-                    raw_msg
-                    or "Falha temporária no fluxo multiagente; nenhuma agenda foi alterada."
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=(
+                        "O assistente atingiu temporariamente o limite de consultas do "
+                        "provedor de IA (HTTP 429). Aguarde alguns segundos e tente "
+                        "novamente; nenhuma resposta foi inventada e nenhuma agenda foi alterada."
+                    ),
                 )
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=detail_msg,
+                detail=(
+                    raw_msg
+                    or "Falha temporária no fluxo multiagente; nenhuma agenda foi alterada."
+                ),
             )
 
         citations: list[CitationItem] = []
