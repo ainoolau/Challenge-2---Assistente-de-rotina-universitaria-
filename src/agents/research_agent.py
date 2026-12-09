@@ -1,11 +1,29 @@
 """Pesquisa: recuperação existente, gate pré-LLM e extração com citações."""
 
 import re
+from dataclasses import replace
 from pathlib import PureWindowsPath
 from typing import Any, Protocol, cast
 
 from .llm import StructuredLLM
 from .schemas import EvidenceChunk, ResearchNotes, RetrievalResult
+
+# Detecta consultas explícitas sobre a agenda/rotina pessoal do usuário no escopo privado.
+# Nunca casa perguntas factuais externas (ex.: GS-12 sobre nota de corte).
+_PERSONAL_SCHEDULE_QUERY_RE = re.compile(
+    r"(?i)(?:"
+    r"\bminha\s+(?:agenda|rotina|pr[oó]xima)\b"
+    r"|\bmeus?\s+(?:compromissos?|hor[aá]rios?|aulas?|metas?|estudos?|eventos?|prazos?)\b"
+    r"|\bpr[oó]xim[ao]s?\s+(?:aula|compromisso|evento|prova|entrega|reuni[aã]o|plant[aã]o|atividade)\b"
+    r"|\b(?:o\s+que|quais?)\s+(?:eu\s+)?tenho\s+(?:hoje|amanh[ãa]|nessa|nesta|na\s+semana|agora|depois)\b"
+    r"|\b(?:hor[aá]rio\s+de\s+sono|sono\s+protegido)\b"
+    r")"
+)
+
+
+def is_personal_schedule_query(question: str) -> bool:
+    """Retorna True se a pergunta consulta diretamente a agenda/rotina pessoal da sessão."""
+    return bool(_PERSONAL_SCHEDULE_QUERY_RE.search(question or ""))
 
 
 def normalize(text):
@@ -127,36 +145,72 @@ class QdrantRetriever:
             candidate_k=self.candidate_k,
             fusion_alpha=self.fusion_alpha,
         )
-        # No escopo privado, se a consulta já passou o guardrail pré-LLM em algum documento
-        # mas o espelho da agenda (`minha_agenda_vezo.txt`) foi expulso do Top-3 por um PDF
-        # extenso, traz o melhor chunk da agenda para cruzar compromissos confirmados com o PDF
-        # sem nunca enfraquecer o bloqueio pré-LLM para perguntas fora de domínio.
-        if (
-            self.collection == "vezo_user_private"
-            and self.user_id
-            and hits
-            and max(h.score for h in hits) >= self.recommended_threshold
-            and not any(
+        # No escopo privado, garante acesso ao espelho vivo da agenda (`minha_agenda_vezo.txt`):
+        # 1) Em perguntas explícitas sobre a própria agenda/rotina (ex.: "Qual é a minha próxima
+        #    aula ou compromisso?"), consulta diretamente `minha_agenda_vezo.txt` via bi-encoder
+        #    para evitar que o Cross-Encoder derrube o score abaixo do limiar por ausência do
+        #    título literal do compromisso na pergunta.
+        # 2) Nas demais perguntas em domínio (score >= threshold), preserva o espelho no Top-3
+        #    caso um PDF extenso o tenha empurrado para fora — sem nunca enfraquecer o bloqueio
+        #    pré-LLM para perguntas fora de domínio (GS-12).
+        if self.collection == "vezo_user_private" and self.user_id:
+            has_mirror = any(
                 PureWindowsPath(h.source.replace("/", "\\")).name
                 == "minha_agenda_vezo.txt"
                 for h in hits
             )
-        ):
-            mirror_hits = search(
-                self.client,
-                self.model,
-                question,
-                top_k=1,
-                collection=self.collection,
-                user_id=self.user_id,
-                source="minha_agenda_vezo.txt",
-                reranker=self.reranker if self.reranker_enabled else None,
-                candidate_k=3,
-                fusion_alpha=self.fusion_alpha,
+            passed_gate = bool(hits) and (
+                max(h.score for h in hits) >= self.recommended_threshold
             )
-            min_mirror_score = 0.18 if self.reranker_enabled else 0.30
-            if mirror_hits and mirror_hits[0].score >= min_mirror_score:
-                hits = [*hits[:2], mirror_hits[0]]
+            if is_personal_schedule_query(question):
+                mirror_hits = search(
+                    self.client,
+                    self.model,
+                    question,
+                    top_k=3,
+                    collection=self.collection,
+                    user_id=self.user_id,
+                    source="minha_agenda_vezo.txt",
+                    reranker=None,
+                    candidate_k=5,
+                    fusion_alpha=self.fusion_alpha,
+                )
+                if mirror_hits:
+                    promoted_mirror = [
+                        replace(
+                            hit,
+                            score=max(hit.score, self.recommended_threshold),
+                        )
+                        if idx == 0 and hit.score < self.recommended_threshold
+                        else hit
+                        for idx, hit in enumerate(mirror_hits)
+                    ]
+                    if passed_gate:
+                        non_mirror = [
+                            h
+                            for h in hits
+                            if PureWindowsPath(h.source.replace("/", "\\")).name
+                            != "minha_agenda_vezo.txt"
+                        ]
+                        hits = [*non_mirror[:2], promoted_mirror[0]]
+                    else:
+                        hits = promoted_mirror[:3]
+            elif passed_gate and not has_mirror:
+                mirror_hits = search(
+                    self.client,
+                    self.model,
+                    question,
+                    top_k=1,
+                    collection=self.collection,
+                    user_id=self.user_id,
+                    source="minha_agenda_vezo.txt",
+                    reranker=self.reranker if self.reranker_enabled else None,
+                    candidate_k=3,
+                    fusion_alpha=self.fusion_alpha,
+                )
+                min_mirror_score = 0.18 if self.reranker_enabled else 0.30
+                if mirror_hits and mirror_hits[0].score >= min_mirror_score:
+                    hits = [*hits[:2], mirror_hits[0]]
         return [
             EvidenceChunk(
                 source_id=f"C{i}",

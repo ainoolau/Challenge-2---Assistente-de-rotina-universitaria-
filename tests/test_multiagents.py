@@ -795,3 +795,71 @@ def test_private_retriever_includes_schedule_mirror_without_weakening_guardrail(
     assert len(out_domain) == 1
     assert out_domain[0].source != "minha_agenda_vezo.txt"
     assert out_domain[0].score < 0.50
+
+
+def test_private_retriever_promotes_schedule_mirror_for_generic_schedule_query(
+    monkeypatch,
+):
+    """QA-06.7: pergunta genérica de agenda consulta minha_agenda_vezo.txt mesmo com reranker baixo."""
+    import src.data_pipeline.retrieval as retrieval
+    from src.agents.research_agent import QdrantRetriever
+    from src.data_pipeline.retrieval import SearchHit
+
+    def fake_search(
+        client,
+        model,
+        query,
+        top_k=3,
+        collection="rotina_estudante_multimodal",
+        user_id=None,
+        *,
+        source=None,
+        reranker=None,
+        **kwargs,
+    ):
+        if source == "minha_agenda_vezo.txt":
+            assert reranker is None
+            return [
+                SearchHit(
+                    score=0.20,
+                    source="minha_agenda_vezo.txt",
+                    text="## Próximos Compromissos e Aulas da Agenda\n### Seminário de Pesquisa QA\n- Quinta-feira 10/12/2026 14:00–16:00.",
+                    task_type="texto",
+                    chunk_index=0,
+                )
+            ]
+        # Simula Cross-Encoder devolvendo score < 0.24 para pergunta sem o título do evento.
+        return [
+            SearchHit(
+                score=0.14,
+                source="grade_aluno_02.jpeg",
+                text="Fundamentos de Redes de Computadores",
+                task_type="ocr",
+                chunk_index=0,
+            )
+        ]
+
+    monkeypatch.setattr(retrieval, "search", fake_search)
+
+    retriever = object.__new__(QdrantRetriever)
+    retriever.collection = "vezo_user_private"
+    retriever.user_id = "sess-qa067"
+    retriever.client = type(
+        "FakeClient", (), {"collection_exists": lambda self, _c: True}
+    )()
+    retriever.model = object()
+    retriever.reranker = object()
+    retriever.reranker_enabled = True
+    retriever.candidate_k = 10
+    retriever.fusion_alpha = 0.50
+    retriever.recommended_threshold = 0.24
+
+    chunks = retriever.retrieve("Qual é a minha próxima aula ou compromisso?")
+    assert chunks
+    assert chunks[0].source == "minha_agenda_vezo.txt"
+    assert chunks[0].score >= 0.24
+
+    # Pergunta fora de domínio continua estritamente abaixo do limiar.
+    gs12 = retriever.retrieve("Qual foi a nota de corte de Medicina na UnB em 2024?")
+    assert gs12[0].source != "minha_agenda_vezo.txt"
+    assert gs12[0].score < 0.24

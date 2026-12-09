@@ -1002,7 +1002,7 @@ def test_shared_groq_pacer_and_friendly_429_message(tmp_path: Path, monkeypatch)
     llm_a.set_pacer(mgr._pacer)
     assert llm_a._pacer is pacer
 
-    # Simula HTTP 429 na etapa multiagente -> API devolve 503 amigável e sanitizado.
+    # Simula HTTP 429 na etapa multiagente -> API devolve 429 amigável e sanitizado.
     class RateLimitedLLM(SimulatedLLM):
         def complete(self, role, instructions, data, output):
             raise urllib.error.HTTPError(
@@ -1033,7 +1033,7 @@ def test_shared_groq_pacer_and_friendly_429_message(tmp_path: Path, monkeypatch)
             "/chat/query",
             json={"question": "Qual é a frequência mínima exigida na residência?"},
         )
-        assert resp.status_code == 503
+        assert resp.status_code == 429
         detail = resp.json()["detail"].lower()
         assert "429" in detail
         assert "limite" in detail

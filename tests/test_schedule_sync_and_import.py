@@ -1283,7 +1283,20 @@ def test_anti_syllabus_gate_blocks_curriculum_without_calling_llm() -> None:
         "Bibliografia básica: Pressman, Sommerville."
     )
     assert has_concrete_schedule_signals(ementa_texto) is False
+    assert (
+        has_concrete_schedule_signals(
+            "Disciplina: Cálculo 2 | Carga horária: 60 horas semestrais (4 horas semanais)."
+        )
+        is False
+    )
     assert has_concrete_schedule_signals("Aulas Terça e Quinta das 19:00 às 20:40")
+    assert has_concrete_schedule_signals(
+        "Lembrete: entrega do relatório final na sexta-feira às 18 horas."
+    )
+    assert has_concrete_schedule_signals(
+        "Lembrete: entrega do relatório final na sexta-feira às dezoito horas."
+    )
+    assert has_concrete_schedule_signals("Reunião de orientação amanhã ao meio-dia.")
     assert has_concrete_schedule_signals("Calendário de provas: P1 15/12, PS 18/12")
     assert has_concrete_schedule_signals("Aviso: não haverá aula na sexta-feira.")
     assert has_concrete_schedule_signals("| SP | SEG 07 | TER 08 |\n| MANHÃ | ANA |")
