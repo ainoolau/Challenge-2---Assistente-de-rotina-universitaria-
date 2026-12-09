@@ -93,7 +93,16 @@ export function StepReview({
       parts.push(pendingOnce === 1 ? "1 evento pontual" : `${pendingOnce} eventos pontuais`);
     }
     const subject = parts.join(" e ");
-    return `${subject} ${pendingCommitments.length === 1 ? "será salvo" : "serão salvos"} na sua agenda.`;
+    const onlyWeekly = pendingWeekly > 0 && pendingOnce === 0;
+    const verb =
+      pendingCommitments.length === 1
+        ? onlyWeekly
+          ? "será salva"
+          : "será salvo"
+        : onlyWeekly
+          ? "serão salvas"
+          : "serão salvos";
+    return `${subject} ${verb} na sua agenda.`;
   }
 
   return (
