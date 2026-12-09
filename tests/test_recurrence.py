@@ -810,3 +810,25 @@ def test_schedule_sync_serializes_and_indexes_recurring_rules():
         )
     finally:
         real_close()
+
+
+def test_recurring_travel_buffer_must_respect_sleep(api_client):
+    client, _ = api_client
+    _create_session(client, sleep_start="23:00:00", sleep_end="06:00:00")
+    rule = {
+        "label": "Aula",
+        "kind": "class",
+        "day_entries": [
+            {
+                "weekday": "tue",
+                "start_time": "22:00:00",
+                "end_time": "23:00:00",
+                "buffer_after_minutes": 10,
+            }
+        ],
+    }
+    conflict = client.post("/schedule/rules", json=rule)
+    assert conflict.status_code == 409
+    assert "deslocamento" in conflict.json()["detail"]
+    rule["day_entries"][0]["end_time"] = "22:50:00"
+    assert client.post("/schedule/rules", json=rule).status_code == 201

@@ -1087,3 +1087,53 @@ def test_sleep_duration_guardrail_bounds(api_client):
         json={"sleep_start": "07:00:00", "sleep_end": "22:00:00"},
     )
     assert bad_long.status_code == 422
+
+
+def test_sleep_guard_includes_travel_buffers(api_client):
+    client, _ = api_client
+    _create_session(client, sleep_start="23:00:00", sleep_end="06:00:00")
+    item = {
+        "label": "Consulta",
+        "fixed": False,
+        "start": "2026-11-17T06:00:00-03:00",
+        "end": "2026-11-17T07:00:00-03:00",
+        "kind": "other",
+        "buffer_before_minutes": 10,
+    }
+    conflict = client.post("/schedule", json=item)
+    assert conflict.status_code == 409
+    assert "deslocamento" in conflict.json()["detail"]
+
+    item["start"] = "2026-11-17T06:10:00-03:00"
+    accepted = client.post("/schedule", json=item)
+    assert accepted.status_code == 201
+    updated = client.patch(
+        f"/schedule/{accepted.json()['item_id']}", json={"buffer_before_minutes": 11}
+    )
+    assert updated.status_code == 409
+    assert "deslocamento" in updated.json()["detail"]
+
+
+def test_reallocate_rejects_travel_during_sleep(api_client):
+    client, _ = api_client
+    _create_session(client, sleep_start="23:00:00", sleep_end="06:00:00")
+    result = client.post(
+        "/schedule/reallocate",
+        json={
+            "horizon": {
+                "start": "2026-11-17T05:00:00-03:00",
+                "end": "2026-11-17T22:00:00-03:00",
+            },
+            "disruptions": [
+                {
+                    "label": "Consulta",
+                    "kind": "other",
+                    "start": "2026-11-17T06:00:00-03:00",
+                    "end": "2026-11-17T07:00:00-03:00",
+                    "buffer_before_minutes": 10,
+                }
+            ],
+        },
+    )
+    assert result.status_code == 409
+    assert "deslocamento" in result.json()["detail"]

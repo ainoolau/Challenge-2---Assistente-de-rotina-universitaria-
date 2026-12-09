@@ -1767,7 +1767,7 @@ function AuthenticatedRoutine({
       <Sheet open={plannerSheetOpen} onOpenChange={setPlannerSheetOpen}>
         <SheetContent
           side="right"
-          className="w-full gap-0 overflow-y-auto overscroll-contain sm:max-w-md"
+          className="data-[side=right]:w-full gap-0 overflow-y-auto overscroll-contain sm:data-[side=right]:max-w-md pt-[env(safe-area-inset-top)] pb-[calc(1rem+env(safe-area-inset-bottom))]"
         >
           <SheetHeader className="border-b pb-3 pr-12">
             <SheetTitle className="flex items-center gap-2">

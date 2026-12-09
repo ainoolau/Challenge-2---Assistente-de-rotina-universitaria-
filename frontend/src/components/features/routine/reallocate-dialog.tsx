@@ -176,22 +176,22 @@ function ReallocateDialogBody({
         <form
           id={formId}
           onSubmit={handleSubmit}
-          className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1"
+          className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto overflow-x-hidden overscroll-contain pr-1"
           noValidate
         >
-          <div className="flex flex-col gap-1.5">
+          <div className="flex min-w-0 flex-col gap-1.5">
             <Label htmlFor={`${formId}-label`}>Imprevisto</Label>
             <Input
               id={`${formId}-label`}
               value={label}
               onChange={(e) => setLabel(e.target.value)}
-              placeholder="Ex.: Consulta dentista na UBS ou plantão extra"
+              placeholder="Ex.: Consulta ou plantão extra"
               maxLength={200}
               required
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex min-w-0 flex-col gap-1.5">
               <Label htmlFor={`${formId}-kind`}>Tipo</Label>
               <select
@@ -220,7 +220,7 @@ function ReallocateDialogBody({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex min-w-0 flex-col gap-1.5">
               <Label htmlFor={`${formId}-start`}>Início</Label>
               <TimePickerField
@@ -241,7 +241,7 @@ function ReallocateDialogBody({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex min-w-0 flex-col gap-1.5">
               <Label htmlFor={`${formId}-modality`}>Modalidade</Label>
               <select
@@ -272,7 +272,7 @@ function ReallocateDialogBody({
           </div>
 
           {modality !== "remoto" ? (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex min-w-0 flex-col gap-1.5">
                 <Label htmlFor={`${formId}-buf-before`}>
                   Deslocamento ida / antes (min)
@@ -280,6 +280,7 @@ function ReallocateDialogBody({
                 <Input
                   id={`${formId}-buf-before`}
                   type="number"
+                  inputMode="numeric"
                   min={0}
                   max={180}
                   value={bufferBefore}
@@ -293,6 +294,7 @@ function ReallocateDialogBody({
                 <Input
                   id={`${formId}-buf-after`}
                   type="number"
+                  inputMode="numeric"
                   min={0}
                   max={180}
                   value={bufferAfter}
@@ -308,7 +310,7 @@ function ReallocateDialogBody({
               id={`${formId}-note`}
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="Ex.: Reunião remarcada de última hora"
+              placeholder="Ex.: Reunião remarcada"
               maxLength={500}
             />
           </div>
@@ -322,7 +324,7 @@ function ReallocateDialogBody({
           ) : null}
         </form>
 
-        <DialogFooter className="shrink-0 border-t pt-3">
+        <DialogFooter className="mx-0 min-w-0 shrink-0 border-t pt-3">
           <Button
             type="button"
             variant="outline"
