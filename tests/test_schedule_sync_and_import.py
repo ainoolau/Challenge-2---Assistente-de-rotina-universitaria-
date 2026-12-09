@@ -622,7 +622,10 @@ def test_optimize_spreads_blocks_across_days_and_respects_excluded_dates(
                         "modality": "presencial",
                         "buffer_before_minutes": 15,
                         "buffer_after_minutes": 15,
-                        "start": first_study["start"],
+                        "start": (
+                            datetime.fromisoformat(first_study["start"])
+                            + timedelta(minutes=15)
+                        ).isoformat(),
                         "end": first_study["end"],
                     }
                 ],

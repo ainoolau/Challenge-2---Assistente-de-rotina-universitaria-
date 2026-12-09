@@ -172,7 +172,7 @@ export function GoalsPanel({
                 setTitle(e.target.value);
                 if (localError) setLocalError(null);
               }}
-              placeholder="Ex.: Prova P2 de Cálculo, Entrega do projeto…"
+              placeholder="Ex.: Prova P2 de Cálculo"
               maxLength={200}
               aria-invalid={Boolean(localError && !title.trim())}
               aria-describedby={localError ? `${formId}-error` : undefined}

@@ -631,7 +631,7 @@ function AuthenticatedSettings({ preferences }: { preferences: SessionPreference
                 <Button
                   type="button"
                   variant="outline"
-                  className="min-h-11"
+                  className="h-auto min-h-11 w-full whitespace-normal py-2 text-center sm:w-auto"
                   disabled={revokingOthers}
                   onClick={() => void handleRevokeOtherDevices()}
                 >

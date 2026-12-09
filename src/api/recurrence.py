@@ -93,18 +93,26 @@ def validate_rule_against_sleep(
             start=datetime.combine(ref_day, entry.start_time, zone),
             end=datetime.combine(ref_day, entry.end_time, zone),
         )
+        effective = Interval(
+            start=datetime.fromtimestamp(
+                candidate.start.timestamp() - entry.buffer_before_minutes * 60, tz=zone
+            ),
+            end=datetime.fromtimestamp(
+                candidate.end.timestamp() + entry.buffer_after_minutes * 60, tz=zone
+            ),
+        )
         sleep_slots = expand_sleep_slots(
-            horizon=candidate,
+            horizon=effective,
             timezone=timezone,
             sleep_start=sleep_start,
             sleep_end=sleep_end,
         )
-        if any(overlaps(candidate, sleep) for sleep in sleep_slots):
+        if any(overlaps(effective, sleep) for sleep in sleep_slots):
             day_label = WEEKDAY_PT_SHORT[entry.weekday]
             raise ValueError(
                 f"Horário recorrente ({day_label} "
                 f"{entry.start_time.strftime('%H:%M')}–{entry.end_time.strftime('%H:%M')}) "
-                "invade a janela de sono protegido da sessão "
+                "ou seu deslocamento (ida/volta) invade a janela de sono protegido da sessão "
                 f"({sleep_start.strftime('%H:%M')}–{sleep_end.strftime('%H:%M')} {timezone})."
             )
 

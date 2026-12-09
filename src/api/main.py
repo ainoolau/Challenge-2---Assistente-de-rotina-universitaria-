@@ -323,14 +323,28 @@ def _trim_past_free_windows(
     return trimmed
 
 
-def _overlaps_protected_sleep(interval: Interval, prefs: SessionPreferences) -> bool:
+def _overlaps_protected_sleep(
+    interval: Interval,
+    prefs: SessionPreferences,
+    buffer_before_minutes: int = 0,
+    buffer_after_minutes: int = 0,
+) -> bool:
+    effective = Interval(
+        start=datetime.fromtimestamp(
+            interval.start.timestamp() - buffer_before_minutes * 60,
+            tz=interval.start.tzinfo,
+        ),
+        end=datetime.fromtimestamp(
+            interval.end.timestamp() + buffer_after_minutes * 60, tz=interval.end.tzinfo
+        ),
+    )
     sleep_slots = expand_sleep_slots(
-        horizon=interval,
+        horizon=effective,
         timezone=prefs.timezone,
         sleep_start=prefs.sleep_start,
         sleep_end=prefs.sleep_end,
     )
-    return any(overlaps(interval, sleep) for sleep in sleep_slots)
+    return any(overlaps(effective, sleep) for sleep in sleep_slots)
 
 
 def _default_schedule_horizon(now: datetime, timezone_name: str) -> Interval:
@@ -1232,11 +1246,16 @@ def create_app(
                     "avulsos; configure em PUT /preferences."
                 ),
             )
-        if _overlaps_protected_sleep(payload, session.preferences):
+        if _overlaps_protected_sleep(
+            payload,
+            session.preferences,
+            payload.buffer_before_minutes,
+            payload.buffer_after_minutes,
+        ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
-                    "Intervalo invade a janela de sono protegido da sessão "
+                    "Horário ou deslocamento (ida/volta) invade a janela de sono protegido da sessão "
                     f"({session.preferences.sleep_start.strftime('%H:%M')}-"
                     f"{session.preferences.sleep_end.strftime('%H:%M')} "
                     f"{session.preferences.timezone})."
@@ -1482,11 +1501,14 @@ def create_app(
                 ) from exc
 
             if validated_occ.kind == "sleep" or _overlaps_protected_sleep(
-                validated_occ, prefs
+                validated_occ,
+                prefs,
+                validated_occ.buffer_before_minutes,
+                validated_occ.buffer_after_minutes,
             ):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="Atualização bloqueada: intervalo invade sono protegido.",
+                    detail="Atualização bloqueada: horário ou deslocamento (ida/volta) invade o sono protegido.",
                 )
 
             exc_rec = store_dep.upsert_rule_exception(
@@ -1580,11 +1602,14 @@ def create_app(
             ) from exc
 
         if validated.kind == "sleep" or _overlaps_protected_sleep(
-            validated, session.preferences
+            validated,
+            session.preferences,
+            validated.buffer_before_minutes,
+            validated.buffer_after_minutes,
         ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="Atualização bloqueada: intervalo invade sono protegido.",
+                detail="Atualização bloqueada: horário ou deslocamento (ida/volta) invade o sono protegido.",
             )
 
         updated = store_dep.update_schedule_item(session.session_id, item_id, validated)
@@ -2001,12 +2026,15 @@ def create_app(
 
         for disruption in payload.disruptions:
             if disruption.kind == "sleep" or _overlaps_protected_sleep(
-                disruption, prefs
+                disruption,
+                prefs,
+                disruption.buffer_before_minutes,
+                disruption.buffer_after_minutes,
             ):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
-                        f"Imprevisto '{disruption.label}' invade a janela de sono "
+                        f"Horário ou deslocamento (ida/volta) do imprevisto '{disruption.label}' invade a janela de sono "
                         f"protegido ({prefs.sleep_start.strftime('%H:%M')}-"
                         f"{prefs.sleep_end.strftime('%H:%M')})."
                     ),
@@ -2072,13 +2100,16 @@ def create_app(
                 )
             for disruption in reb_req.disruptions:
                 if disruption.kind == "sleep" or _overlaps_protected_sleep(
-                    disruption, session.preferences
+                    disruption,
+                    session.preferences,
+                    disruption.buffer_before_minutes,
+                    disruption.buffer_after_minutes,
                 ):
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
                         detail=(
                             f"Imprevisto '{disruption.label}' bloqueado: "
-                            "invade o sono protegido da sessão."
+                            "horário ou deslocamento (ida/volta) invade o sono protegido da sessão."
                         ),
                     )
             blocks_to_apply = reb_prop.proposed_blocks
@@ -2859,13 +2890,16 @@ def create_app(
         for op in operations:
             if op.action in ("add", "update") and op.item is not None:
                 if op.item.kind == "sleep" or _overlaps_protected_sleep(
-                    op.item, session.preferences
+                    op.item,
+                    session.preferences,
+                    op.item.buffer_before_minutes,
+                    op.item.buffer_after_minutes,
                 ):
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
                         detail=(
                             f"Operação sobre '{op.item.label}' bloqueada: "
-                            "invade o sono protegido da sessão."
+                            "horário ou deslocamento (ida/volta) invade o sono protegido da sessão."
                         ),
                     )
 

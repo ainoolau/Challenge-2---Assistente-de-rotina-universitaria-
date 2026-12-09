@@ -723,10 +723,10 @@ function ScheduleItemDialogBody({
             onChange={(e) => setLabel(e.target.value)}
             placeholder={
               !isEditing && createMode === "goal"
-                ? "Ex.: Prova P2 de Cálculo, Entrega do Projeto ou Revisão…"
+                ? "Ex.: Prova P2 de Cálculo"
                 : !isEditing && createMode === "weekly"
-                  ? "Ex.: Aula de Econometria ou Residência…"
-                  : "Ex.: Prova de Circuitos, Aula extra ou Reunião…"
+                  ? "Ex.: Aula de Econometria"
+                  : "Ex.: Prova ou Reunião"
             }
             maxLength={200}
             aria-invalid={Boolean(fieldError("label") || (localError && !label.trim()))}
