@@ -6,12 +6,12 @@ site_author: "Equipe Vezo"
 site_url: "https://ainoolau.github.io/Challenge-2---Assistente-de-rotina-universitaria-/"
 repo_name: "ainoolau/Challenge-2---Assistente-de-rotina-universitaria-"
 repo_url: "https://github.com/ainoolau/Challenge-2---Assistente-de-rotina-universitaria-"
-edit_uri: "edit/develop/docs/"
+edit_uri: "edit/main/docs/"
 
 docs_dir: docs
 site_dir: site
 
-# Arquivos HTML avulsos em docs/ não entram na navegação Markdown, mas permanecem acessíveis no repo
+# Arquivos auxiliares ignorados no build do portal
 exclude_docs: |
   adr/.gitkeep
 
@@ -91,6 +91,9 @@ extra:
     - icon: fontawesome/brands/github
       link: https://github.com/ainoolau/Challenge-2---Assistente-de-rotina-universitaria-
       name: Repositório GitHub do Vezo
+    - icon: material/web
+      link: https://vezo-iota.vercel.app/
+      name: Abrir PWA Vezo em Produção
   generator: false
 
 copyright: "Vezo — Challenge 2 · Residência em IA (UnB / Instituto Eldorado / Softex)"
@@ -100,17 +103,17 @@ nav:
       - Visão Geral: index.md
       - Jornada do Projeto (Sprints 1–5): portal/jornada.md
   - Guia de Estudos:
-      - Pipeline Multimodal & RAG: portal/guia-rag.md
-      - Multiagentes & Motor de Agenda: portal/guia-multiagentes.md
-      - API FastAPI, Segurança, .ics & PWA: portal/guia-api-pwa.md
+      - Pipeline Multimodal, OCR & RAG: portal/guia-rag.md
+      - Multiagentes, Recorrência & Motor de Agenda: portal/guia-multiagentes.md
+      - API FastAPI, Segurança, QR Code, .ics & PWA: portal/guia-api-pwa.md
       - Glossário & Decisões (Memory): MEMORY.md
   - Evidências & Benchmarks:
-      - Painel de Evidências (LLM vs. RAG vs. Reranking): portal/evidencias.md
+      - Painel de Evidências & Métricas: portal/evidencias.md
       - Validação Zero-Shot (Cenário 1): zero_shot_validation.md
       - Validação Multiagentes: multiagent_validation.md
   - Operação & Deploy:
-      - Como Rodar & Arquitetura de Deploy: portal/operacao-deploy.md
-      - Guia de Deploy Público (Vercel + Azure Container Apps + Qdrant Cloud): deploy_mvp.md
+      - Como Rodar & Arquitetura de Produção: portal/operacao-deploy.md
+      - Guia de Deploy Público (Vercel + Azure + Qdrant): deploy_mvp.md
       - Infraestrutura Local (Docker): infra_setup.md
       - Execução Multiagentes (CLI): multiagent_execution.md
   - Referência Técnica:

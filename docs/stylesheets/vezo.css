@@ -81,12 +81,12 @@
   color: var(--vezo-lime) !important;
 }
 
-/* Superfície limpa para o conteúdo principal no modo claro */
+/* Superfície limpa para o conteúdo principal */
 [data-md-color-scheme="default"] .md-content__inner {
   background-color: #FFFFFF;
   border: 1px solid #E2E4E9;
   border-radius: 12px;
-  padding: 1.8rem 2rem;
+  padding: 1.9rem 2.1rem;
   margin-top: 1rem;
   margin-bottom: 1.5rem;
   box-shadow: 0 2px 8px rgba(28, 20, 29, 0.04);
@@ -96,7 +96,7 @@
   background-color: #1E1320;
   border: 1px solid #3E2A42;
   border-radius: 12px;
-  padding: 1.8rem 2rem;
+  padding: 1.9rem 2.1rem;
   margin-top: 1rem;
   margin-bottom: 1.5rem;
 }
@@ -106,7 +106,7 @@
   background-color: #4A154B;
   color: #FFFFFF;
   border-radius: 12px;
-  padding: 2rem 2.2rem;
+  padding: 2.1rem 2.3rem;
   margin-bottom: 1.75rem;
   border-left: 6px solid #C4E834;
 }
@@ -115,14 +115,16 @@
 .vezo-hero h2 {
   color: #FFFFFF !important;
   margin-top: 0 !important;
-  margin-bottom: 0.5rem !important;
+  margin-bottom: 0.55rem !important;
   font-weight: 700;
+  letter-spacing: -0.02em;
 }
 
 .vezo-hero p {
   color: #EFE5F0;
-  font-size: 0.95rem;
-  margin-bottom: 1.1rem;
+  font-size: 0.96rem;
+  line-height: 1.6;
+  margin-bottom: 1.15rem;
   max-width: 68ch;
 }
 
@@ -137,7 +139,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  padding: 0.22rem 0.7rem;
+  padding: 0.24rem 0.72rem;
   border-radius: 9999px;
   font-size: 0.72rem;
   font-weight: 600;
@@ -155,17 +157,63 @@
   border: 1px solid rgba(255, 255, 255, 0.28);
 }
 
+/* Botões de ação no Hero */
+.vezo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-top: 1.25rem;
+}
+
+.vezo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.52rem 1.05rem;
+  border-radius: 8px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-decoration: none !important;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.vezo-btn:hover {
+  transform: translateY(-1px);
+}
+
+.vezo-btn--lime {
+  background-color: #C4E834;
+  color: #1C141D !important;
+  border: 1px solid #C4E834;
+}
+
+.vezo-btn--lime:hover {
+  background-color: #D2F05A;
+  color: #1C141D !important;
+}
+
+.vezo-btn--ghost {
+  background-color: rgba(255, 255, 255, 0.1);
+  color: #FFFFFF !important;
+  border: 1px solid rgba(255, 255, 255, 0.34);
+}
+
+.vezo-btn--ghost:hover {
+  background-color: rgba(255, 255, 255, 0.18);
+  color: #FFFFFF !important;
+}
+
 /* Grid de KPIs / Métricas */
 .vezo-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
   gap: 0.9rem;
   margin: 1.25rem 0 1.75rem 0;
 }
 
 .vezo-kpi {
   border-radius: 10px;
-  padding: 1rem 1.1rem;
+  padding: 1.05rem 1.15rem;
   border: 1px solid var(--vezo-border);
   border-top: 4px solid #4A154B;
   background-color: #F9FAFB;
@@ -190,21 +238,35 @@
 }
 
 .vezo-kpi__label {
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   font-weight: 600;
-  margin-top: 0.3rem;
+  margin-top: 0.32rem;
 }
 
 .vezo-kpi__detail {
-  font-size: 0.72rem;
-  opacity: 0.78;
-  margin-top: 0.18rem;
+  font-size: 0.73rem;
+  opacity: 0.82;
+  margin-top: 0.2rem;
+  line-height: 1.4;
+}
+
+/* Cards de trilha (grid cards do Material) */
+.md-typeset .grid.cards > ul > li,
+.md-typeset .grid.cards > ol > li {
+  border-radius: 10px;
+  border-color: var(--vezo-border);
+}
+
+[data-md-color-scheme="slate"] .md-typeset .grid.cards > ul > li,
+[data-md-color-scheme="slate"] .md-typeset .grid.cards > ol > li {
+  border-color: #3E2A42;
+  background-color: #241626;
 }
 
 /* Figuras de evidências */
 .md-typeset figure {
   margin: 1.4rem 0;
-  padding: 0.75rem;
+  padding: 0.85rem;
   border-radius: 10px;
   border: 1px solid #E2E4E9;
   background-color: #FAFAFB;
@@ -220,9 +282,9 @@
 }
 
 .md-typeset figcaption {
-  font-size: 0.78rem;
-  margin-top: 0.5rem;
-  opacity: 0.85;
+  font-size: 0.79rem;
+  margin-top: 0.55rem;
+  opacity: 0.88;
 }
 
 /* Tabelas mais legíveis */
@@ -246,11 +308,11 @@
 @media screen and (max-width: 76.1875em) {
   [data-md-color-scheme="default"] .md-content__inner,
   [data-md-color-scheme="slate"] .md-content__inner {
-    padding: 1.1rem 1rem;
+    padding: 1.15rem 1rem;
     margin-top: 0.5rem;
   }
 
   .vezo-hero {
-    padding: 1.35rem 1.25rem;
+    padding: 1.4rem 1.25rem;
   }
 }
