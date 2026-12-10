@@ -167,6 +167,15 @@
      - Poda opcional das branches antigas já mergeadas (preservando `main`, `develop` e, se desejado, `feature/task-06-embedding-domain-adaptation`).
      - Entregar checklist final de 10 minutos pré-banca (`docs/guia_apresentacao_banca.md`) para a equipe que apresentará em **`14/12/2026`**.
 
+### `M-17` — Fechamento de Produção, Fix `QA-06.7` (`PR #127`) e Congelamento na `main` (`09/12/2026`)
+- **Achado na validação ao vivo pós-QA (`576e704`):** ao consultar *"O que eu tenho na minha agenda amanhã?"* em uma sessão contendo apenas `minha_agenda_vezo.txt` (sem outros PDFs enviados), `QdrantRetriever.retrieve()` retornava apenas `[promoted_mirror[0]]` quando `passed_gate=True` e `non_mirror=[]`, descartando `promoted_mirror[1:]` (os compromissos) caso o cabeçalho de preferências/sono ficasse em índice `0`.
+- **Correção (`PR #127`, `c2abef4`):** `src/agents/research_agent.py` agora preenche todas as vagas livres do Top-3 com `promoted_mirror[:mirror_slots]` (`mirror_slots = max(1, 3 - len(non_mirror[:2]))`) e prioriza chunks de compromissos/regras/metas sobre o cabeçalho-only (`_is_mirror_header_only`) em consultas pessoais que não sejam sobre sono/fuso, coberto por teste de regressão em `tests/test_multiagents.py`.
+- **Validação em Produção (`c2abef4` — Azure Container Apps `rg-vezo-mvp/vezo-api` + Vercel `https://vezo-iota.vercel.app/`):**
+  - `GET /api/health`: `status=ok`, `git_sha=c2abef4`, `db_ok=true`, `db_persistent=true`, `qdrant_ok=true`, `llm_configured=true`.
+  - `scripts/smoke_e2e.py --api-only --api-url https://vezo-iota.vercel.app/api`: **`10/10 [PASS]`**.
+  - Validação ao vivo complementar: rotas PWA (`/`, `/onboarding`, `/conectar`, `/ajustes`) `200 OK` com títulos padronizados, recorrência + trava de sono `409`, pareamento `/sessions/pairing-code` `201`, Guardrail `GS-12` (`abstained=true`), RAG factual (`demo`, citações) e Espelho da Agenda `QA-06.7` com acentos (`200 OK`, `completed`, citando `minha_agenda_vezo.txt`).
+- **Release `develop → main`:** PR consolidado de congelamento do MVP (194+ commits) aprovado com `ci-verde` e mergeado em `main`, cumprindo o protocolo `CONGELAR-VEZO-MAIN` (`M-16`) antes do prazo de `11/12/2026`.
+
 ---
 
 ## 2. Armadilhas Operacionais e Contratos Críticos
