@@ -1,0 +1,12 @@
+rapidocr>=3.0.0
+onnxruntime>=1.18.0
+Pillow
+openai-whisper
+sentence-transformers
+qdrant-client
+python-dotenv
+PyMuPDF
+python-docx
+pytest
+jsonschema>=4.18.0
+python-multipart>=0.0.9

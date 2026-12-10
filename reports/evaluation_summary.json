@@ -1,0 +1,22 @@
+{
+  "dataset": "sprint2",
+  "total_factual_queries": 11,
+  "hit_rate_at_1": 72.72727272727273,
+  "hit_rate_at_3": 90.9090909090909,
+  "hit_rate_at_5": 90.9090909090909,
+  "keyword_match_rate_at_3": 90.9090909090909,
+  "mrr": 0.7879,
+  "negative_cases_tested": 1,
+  "negative_abstained": 1,
+  "negative_top_score": 0.2166,
+  "min_factual_top_score": 0.2697,
+  "threshold": 0.24,
+  "reranker": "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1",
+  "candidate_k": 10,
+  "fusion_alpha": 0.5,
+  "avg_latency_ms": 342.65,
+  "chunk_count": 265,
+  "ingestion_version": "3.0.2",
+  "collection": "rotina_estudante_multimodal",
+  "model": "paraphrase-multilingual-MiniLM-L12-v2"
+}

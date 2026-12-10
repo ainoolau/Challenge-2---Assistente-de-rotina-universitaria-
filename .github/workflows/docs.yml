@@ -1,0 +1,92 @@
+name: Portal Docs (MkDocs Material -> GitHub Pages)
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+    paths:
+      - "mkdocs.yml"
+      - "docs/**"
+      - ".github/workflows/docs.yml"
+  pull_request:
+    branches:
+      - main
+      - develop
+    paths:
+      - "mkdocs.yml"
+      - "docs/**"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+# Princípio do menor privilégio: escrita de Pages fica restrita apenas ao job `deploy`.
+permissions:
+  contents: read
+
+concurrency:
+  group: "pages-vezo-docs"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Portal MkDocs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repositório
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Instalar MkDocs Material
+        run: |
+          python -m pip install --upgrade pip
+          pip install "mkdocs-material>=9.5,<10"
+
+      - name: Compilar site (mkdocs build --strict)
+        run: mkdocs build --strict --site-dir site
+
+      - name: Resumo do build
+        shell: bash
+        run: |
+          echo "### Portal de Documentação — MkDocs Material" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Status: **PASS** (\`mkdocs build --strict\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Branch: \`${{ github.ref_name }}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Configurar GitHub Pages
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/develop')
+        uses: actions/configure-pages@v5
+
+      - name: Enviar artefato para GitHub Pages
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/develop')
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    name: Publicar no GitHub Pages
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/develop')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy no GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

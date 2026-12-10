@@ -1,0 +1,318 @@
+/* ==========================================================================
+ * Vezo Docs — Tema Material alinhado à Paleta Oficial 60-30-10 do PWA
+ *   60% Principal: Cinza Concreto (#F4F5F6)
+ *   30% Secundária: Roxo Vibrante (#4A154B)
+ *   10% Destaque: Limão Siciliano (#C4E834)
+ * ========================================================================== */
+
+:root {
+  --vezo-concrete: #F4F5F6;
+  --vezo-plum: #4A154B;
+  --vezo-plum-dark: #350F36;
+  --vezo-plum-tint: #F4EAF5;
+  --vezo-lime: #C4E834;
+  --vezo-lime-deep: #5E7E00;
+  --vezo-lime-soft: #F4FBD8;
+  --vezo-ink: #1C141D;
+  --vezo-ink-muted: #524A54;
+  --vezo-border: #D5D8DD;
+}
+
+/* Modo Claro (padrão 60-30-10 — contraste WCAG AA >= 4.5:1 em textos/hovers) */
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: var(--vezo-plum);
+  --md-primary-fg-color--light: #6B236D;
+  --md-primary-fg-color--dark: var(--vezo-plum-dark);
+  --md-primary-bg-color: #FFFFFF;
+  --md-accent-fg-color: #4E6A00;
+  --md-accent-fg-color--transparent: rgba(78, 106, 0, 0.12);
+  --md-accent-bg-color: #FFFFFF;
+  --md-default-bg-color: var(--vezo-concrete);
+  --md-default-fg-color: var(--vezo-ink);
+  --md-default-fg-color--light: var(--vezo-ink-muted);
+  --md-typeset-a-color: var(--vezo-plum);
+  --md-code-bg-color: #ECEEF0;
+  --md-code-fg-color: var(--vezo-ink);
+}
+
+/* Modo Escuro (Ameixa Profundo + Limão Siciliano) */
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: var(--vezo-lime);
+  --md-primary-fg-color--light: #D7F268;
+  --md-primary-fg-color--dark: #160D17;
+  --md-primary-bg-color: #160D17;
+  --md-accent-fg-color: var(--vezo-lime);
+  --md-accent-fg-color--transparent: rgba(196, 232, 52, 0.14);
+  --md-accent-bg-color: #160D17;
+  --md-default-bg-color: #160D17;
+  --md-default-fg-color: var(--vezo-concrete);
+  --md-default-fg-color--light: #B8A8BC;
+  --md-typeset-a-color: var(--vezo-lime);
+  --md-code-bg-color: #241626;
+  --md-code-fg-color: var(--vezo-concrete);
+  --md-typeset-table-color: #3E2A42;
+}
+
+/* Cabeçalho ameixa escuro no modo slate mantendo alto contraste em textos/botões */
+[data-md-color-scheme="slate"] .md-header {
+  background-color: #241626;
+  color: var(--vezo-concrete);
+}
+
+[data-md-color-scheme="slate"] .md-header__button,
+[data-md-color-scheme="slate"] .md-header__title,
+[data-md-color-scheme="slate"] .md-tabs__link {
+  color: var(--vezo-concrete);
+}
+
+/* Barra superior e abas com destaque sutil Limão Siciliano na aba ativa */
+.md-header {
+  box-shadow: 0 2px 10px rgba(28, 20, 29, 0.14);
+}
+
+.md-tabs {
+  background-color: var(--md-primary-fg-color--dark);
+  border-bottom: 2px solid rgba(196, 232, 52, 0.25);
+}
+
+.md-tabs__link--active,
+.md-tabs__link:hover,
+.md-tabs__link:focus-visible {
+  color: var(--vezo-lime) !important;
+}
+
+/* Superfície limpa para o conteúdo principal */
+[data-md-color-scheme="default"] .md-content__inner {
+  background-color: #FFFFFF;
+  border: 1px solid #E2E4E9;
+  border-radius: 12px;
+  padding: 1.9rem 2.1rem;
+  margin-top: 1rem;
+  margin-bottom: 1.5rem;
+  box-shadow: 0 2px 8px rgba(28, 20, 29, 0.04);
+}
+
+[data-md-color-scheme="slate"] .md-content__inner {
+  background-color: #1E1320;
+  border: 1px solid #3E2A42;
+  border-radius: 12px;
+  padding: 1.9rem 2.1rem;
+  margin-top: 1rem;
+  margin-bottom: 1.5rem;
+}
+
+/* Hero Banner na página inicial (sóbrio, sem gradiente genérico) */
+.vezo-hero {
+  background-color: #4A154B;
+  color: #FFFFFF;
+  border-radius: 12px;
+  padding: 2.1rem 2.3rem;
+  margin-bottom: 1.75rem;
+  border-left: 6px solid #C4E834;
+}
+
+.vezo-hero h1,
+.vezo-hero h2 {
+  color: #FFFFFF !important;
+  margin-top: 0 !important;
+  margin-bottom: 0.55rem !important;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.vezo-hero p {
+  color: #EFE5F0;
+  font-size: 0.96rem;
+  line-height: 1.6;
+  margin-bottom: 1.15rem;
+  max-width: 68ch;
+}
+
+.vezo-badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.85rem;
+}
+
+.vezo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.24rem 0.72rem;
+  border-radius: 9999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.vezo-pill--lime {
+  background-color: #C4E834;
+  color: #1C141D;
+}
+
+.vezo-pill--outline {
+  background-color: rgba(255, 255, 255, 0.12);
+  color: #FFFFFF;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+}
+
+/* Botões de ação no Hero */
+.vezo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-top: 1.25rem;
+}
+
+.vezo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.52rem 1.05rem;
+  border-radius: 8px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-decoration: none !important;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.vezo-btn:hover {
+  transform: translateY(-1px);
+}
+
+.vezo-btn--lime {
+  background-color: #C4E834;
+  color: #1C141D !important;
+  border: 1px solid #C4E834;
+}
+
+.vezo-btn--lime:hover {
+  background-color: #D2F05A;
+  color: #1C141D !important;
+}
+
+.vezo-btn--ghost {
+  background-color: rgba(255, 255, 255, 0.1);
+  color: #FFFFFF !important;
+  border: 1px solid rgba(255, 255, 255, 0.34);
+}
+
+.vezo-btn--ghost:hover {
+  background-color: rgba(255, 255, 255, 0.18);
+  color: #FFFFFF !important;
+}
+
+/* Grid de KPIs / Métricas */
+.vezo-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  gap: 0.9rem;
+  margin: 1.25rem 0 1.75rem 0;
+}
+
+.vezo-kpi {
+  border-radius: 10px;
+  padding: 1.05rem 1.15rem;
+  border: 1px solid var(--vezo-border);
+  border-top: 4px solid #4A154B;
+  background-color: #F9FAFB;
+}
+
+[data-md-color-scheme="slate"] .vezo-kpi {
+  border-color: #3E2A42;
+  border-top-color: #C4E834;
+  background-color: #241626;
+}
+
+.vezo-kpi__value {
+  font-size: 1.55rem;
+  font-weight: 800;
+  line-height: 1.15;
+  color: #4A154B;
+  font-family: "JetBrains Mono", monospace;
+}
+
+[data-md-color-scheme="slate"] .vezo-kpi__value {
+  color: #C4E834;
+}
+
+.vezo-kpi__label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  margin-top: 0.32rem;
+}
+
+.vezo-kpi__detail {
+  font-size: 0.73rem;
+  opacity: 0.82;
+  margin-top: 0.2rem;
+  line-height: 1.4;
+}
+
+/* Cards de trilha (grid cards do Material) */
+.md-typeset .grid.cards > ul > li,
+.md-typeset .grid.cards > ol > li {
+  border-radius: 10px;
+  border-color: var(--vezo-border);
+}
+
+[data-md-color-scheme="slate"] .md-typeset .grid.cards > ul > li,
+[data-md-color-scheme="slate"] .md-typeset .grid.cards > ol > li {
+  border-color: #3E2A42;
+  background-color: #241626;
+}
+
+/* Figuras de evidências */
+.md-typeset figure {
+  margin: 1.4rem 0;
+  padding: 0.85rem;
+  border-radius: 10px;
+  border: 1px solid #E2E4E9;
+  background-color: #FAFAFB;
+}
+
+[data-md-color-scheme="slate"] .md-typeset figure {
+  border-color: #3E2A42;
+  background-color: #241626;
+}
+
+.md-typeset figure img {
+  border-radius: 6px;
+}
+
+.md-typeset figcaption {
+  font-size: 0.79rem;
+  margin-top: 0.55rem;
+  opacity: 0.88;
+}
+
+/* Tabelas mais legíveis */
+.md-typeset table:not([class]) {
+  border-radius: 8px;
+  overflow: hidden;
+  font-size: 0.82rem;
+}
+
+.md-typeset table:not([class]) th {
+  background-color: #4A154B;
+  color: #FFFFFF;
+}
+
+[data-md-color-scheme="slate"] .md-typeset table:not([class]) th {
+  background-color: #351438;
+  color: #F4F5F6;
+}
+
+/* Ajuste responsivo no mobile */
+@media screen and (max-width: 76.1875em) {
+  [data-md-color-scheme="default"] .md-content__inner,
+  [data-md-color-scheme="slate"] .md-content__inner {
+    padding: 1.15rem 1rem;
+    margin-top: 0.5rem;
+  }
+
+  .vezo-hero {
+    padding: 1.4rem 1.25rem;
+  }
+}

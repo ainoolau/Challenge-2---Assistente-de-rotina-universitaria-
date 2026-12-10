@@ -1,0 +1,472 @@
+/**
+ * Vezo Design Tokens — Fonte Única de Verdade Visual (Paleta Oficial 60-30-10)
+ *
+ * Referência oficial votada pela equipe:
+ * - 60% Principal: Cinza Concreto (#F4F5F6)
+ * - 30% Secundária: Roxo Vibrante (#4A154B)
+ * - 10% Destaque: Limão Siciliano (#C4E834)
+ * Documentação completa e matriz WCAG AA/AAA: docs/DESIGN.md
+ *
+ * Regras obrigatórias:
+ * - Nunca usar códigos hexadecimais hardcoded nos componentes; consumir apenas tokens semânticos.
+ * - Proibido usar gradientes genéricos roxo-para-azul, bolhas decorativas ou efeitos glow/neon.
+ * - Manter distinção visual inequívoca entre compromisso fixo, sono protegido e proposta pendente.
+ * - Todos os pares texto/fundo e controles validados em WCAG AA (>= 4.5:1 texto; >= 3:1 UI/bordas).
+ */
+
+:root {
+  color-scheme: light;
+
+  /* =========================================================================
+   * 1. PRIMITIVOS OFICIAIS DA MARCA VEZO (Paleta 60-30-10 Votada pela Equipe)
+   *    (Uso interno: não referenciar diretamente em componentes; usar tokens semânticos abaixo.)
+   * ========================================================================= */
+  --vezo-concrete: #F4F5F6;         /* 60% Cinza Concreto — base e superfícies */
+  --vezo-plum: #4A154B;             /* 30% Roxo Vibrante — identidade e ações principais */
+  --vezo-lime: #C4E834;             /* 10% Limão Siciliano — destaques e propostas IA */
+  --vezo-lime-deep: #5E7E00;        /* Oliva profundo — bordas/UI de proposta no claro */
+  --vezo-ink: #1C141D;              /* Tinta escura neutra (contraste AAA sobre concreto/branco) */
+  --vezo-ink-dark: #160D17;         /* Fundo escuro profundo (.dark) */
+  --vezo-surface-dark: #241626;     /* Superfície escura (.dark) */
+  --vezo-surface-elevated: #2F1D32; /* Superfície elevada (.dark) */
+
+  /* =========================================================================
+   * 2. TIPOGRAFIA, ESPAÇAMENTO, RAIOS E ACESSIBILIDADE (MOBILE >= 360px / DESKTOP >= 1024px)
+   * ========================================================================= */
+  /* --font-inter / --font-jetbrains-mono são injetadas por next/font em app/layout.tsx */
+  --font-sans: var(--font-inter, "Inter"), "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: var(--font-jetbrains-mono, "JetBrains Mono"), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Escala tipográfica (rem — respeita preferências do usuário) */
+  --text-xs: 0.75rem;      /* 12px — metadados, timestamps, badges compactos */
+  --text-sm: 0.875rem;     /* 14px — labels, corpo secundário, itens de agenda */
+  --text-base: 1rem;       /* 16px — corpo padrão, mensagens de chat, inputs */
+  --text-lg: 1.125rem;     /* 18px — subtítulos de painel e títulos de card */
+  --text-xl: 1.25rem;      /* 20px — cabeçalhos de seção */
+  --text-2xl: 1.5rem;      /* 24px — título de tela (mobile) */
+  --text-3xl: 1.875rem;    /* 30px — título de tela (desktop) */
+
+  --leading-tight: 1.25;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.625;
+
+  /* Escala de espaçamento (base 4px) */
+  --space-1: 0.25rem;      /* 4px */
+  --space-2: 0.5rem;       /* 8px */
+  --space-3: 0.75rem;      /* 12px */
+  --space-4: 1rem;         /* 16px */
+  --space-5: 1.25rem;      /* 20px */
+  --space-6: 1.5rem;       /* 24px */
+  --space-8: 2rem;         /* 32px */
+  --space-10: 2.5rem;      /* 40px */
+  --space-12: 3rem;        /* 48px */
+
+  /* Bordas, raios sóbrios e sombras discretas (sem glow/neon) */
+  --border-width: 1px;
+  --radius-sm: 0.375rem;   /* 6px — badges, chips compactos */
+  --radius-md: 0.5rem;     /* 8px — inputs, botões, blocos de agenda */
+  --radius: 0.625rem;      /* 10px — padrão shadcn/ui (cards, painéis) */
+  --radius-lg: 0.75rem;    /* 12px — modais e drawers */
+  --radius-full: 9999px;   /* pílulas de status */
+
+  --shadow-xs: 0 1px 2px 0 rgba(28, 20, 29, 0.05);
+  --shadow-sm: 0 2px 6px -1px rgba(28, 20, 29, 0.07), 0 1px 2px -1px rgba(28, 20, 29, 0.04);
+  --shadow-md: 0 8px 20px -4px rgba(28, 20, 29, 0.10), 0 2px 6px -2px rgba(28, 20, 29, 0.05);
+
+  /* Alvos de toque e layout responsivo */
+  --touch-target-min: 44px;
+  --breakpoint-mobile-min: 360px;
+  --breakpoint-desktop: 1024px;
+
+  /* =========================================================================
+   * 3. TOKENS SEMÂNTICOS BASE (MODO CLARO — PADRÃO 60-30-10)
+   * ========================================================================= */
+  --background: #F4F5F6;              /* 60% Cinza Concreto */
+  --foreground: #1C141D;              /* Contraste 16.48:1 (AAA) */
+
+  --card: #FFFFFF;
+  --card-foreground: #1C141D;         /* Contraste 17.99:1 (AAA) */
+
+  --popover: #FFFFFF;
+  --popover-foreground: #1C141D;
+
+  --primary: #4A154B;                 /* 30% Roxo Vibrante */
+  --primary-foreground: #FFFFFF;      /* Contraste 14.00:1 (AAA) */
+
+  --secondary: #EAECEF;
+  --secondary-foreground: #1C141D;
+
+  --muted: #ECEEF0;
+  --muted-foreground: #524A54;        /* Contraste 7.80:1 (AAA) */
+
+  --accent: #F4EAF5;                  /* Tint suave do Roxo Vibrante */
+  --accent-foreground: #4A154B;       /* Contraste 11.90:1 (AAA) */
+
+  /* Marca Vezo (squircle Roxo oficial + "V." check Limão Siciliano + wordmark adaptável) */
+  --brand-mark-bg: #4A154B;
+  --brand-mark-fg: #C4E834;
+  --brand-mark-dot: #C4E834;
+  --brand-mark-border: transparent;
+  --brand-wordmark: #4A154B;
+
+  /* 10% Destaque energético — Limão Siciliano com texto ameixa escuro (9.96:1 AAA) */
+  --highlight: #C4E834;
+  --highlight-foreground: #4A154B;
+
+  --border: #D5D8DD;
+  --input: #7B747E;                   /* Contraste >= 3.4:1 sobre #FFFFFF */
+  --ring: #4A154B;
+
+  /* Estados semânticos: Destructive, Warning e Success */
+  --destructive: #B91C1C;
+  --destructive-foreground: #FFFFFF;
+  --destructive-subtle: #FEF2F2;
+  --destructive-subtle-foreground: #991B1B;
+
+  --warning: #9A6700;
+  --warning-foreground: #FFFFFF;
+  --warning-subtle: #FEFBE6;
+  --warning-subtle-foreground: #6B4700;
+  --warning-accent: #C4E834;          /* Destaque Limão Siciliano com texto escuro */
+  --warning-accent-foreground: #1C141D;
+
+  --success: #1E6B38;
+  --success-foreground: #FFFFFF;
+  --success-subtle: #EAF6EC;
+  --success-subtle-foreground: #1E4620;
+
+  /* =========================================================================
+   * 4. TOKENS SEMÂNTICOS DE DOMÍNIO — AGENDA VEZO (MODO CLARO)
+   * ========================================================================= */
+
+  /* Aulas (ScheduleSlot.kind = "class"): bloco sólido com barra lateral Roxo Vibrante */
+  --slot-class: #4A154B;
+  --slot-class-bg: #F6EEF7;
+  --slot-class-fg: #3D113E;           /* Contraste 13.72:1 (AAA) */
+  --slot-class-border: #4A154B;
+
+  /* Trabalho / Residência (ScheduleSlot.kind = "work"): bloco sólido concreto estruturado */
+  --slot-work: #5B5560;
+  --slot-work-bg: #EDEEF0;
+  --slot-work-fg: #262228;            /* Contraste 13.48:1 (AAA) */
+  --slot-work-border: #5B5560;
+
+  /* Deslocamento (ScheduleSlot.kind = "commute"): faixa compacta e discreta */
+  --slot-commute: #7B747E;
+  --slot-commute-bg: #F4F5F6;
+  --slot-commute-fg: #3E3840;
+  --slot-commute-border: #7B747E;
+
+  /* Sono protegido (ScheduleSlot.kind = "sleep"): faixa suave hachurada + bloqueio */
+  --slot-sleep: #766D82;
+  --slot-sleep-bg: #ECEAF0;
+  --slot-sleep-stripe: #E1DDE9;
+  --slot-sleep-fg: #3B3540;           /* Contraste 9.94:1 (AAA) */
+  --slot-sleep-border: #766D82;
+
+  /* Conflito pré-existente (input_conflicts): borda de alerta + badge "Conflito" */
+  --slot-conflict: #B91C1C;
+  --slot-conflict-bg: #FEF2F2;
+  --slot-conflict-fg: #991B1B;        /* Contraste 7.60:1 (AAA) */
+  --slot-conflict-border: #B91C1C;
+
+  /* Estudo proposto pela IA (ProposedBlock): BORDA TRACEJADA oliva + selo Limão Siciliano */
+  --slot-study-proposed: #5E7E00;
+  --slot-study-proposed-bg: #F4FBD8;
+  --slot-study-proposed-fg: #364B00;  /* Contraste 9.08:1 (AAA) */
+  --slot-study-proposed-border: #5E7E00;
+
+  /* Estudo confirmado (após confirmação explícita): bloco sólido verde calmo */
+  --slot-study-confirmed: #1E6B38;
+  --slot-study-confirmed-bg: #EAF6EC;
+  --slot-study-confirmed-fg: #1E4620; /* Contraste 9.68:1 (AAA) */
+  --slot-study-confirmed-border: #1E6B38;
+}
+
+/* ===========================================================================
+ * 5. MODO ESCURO (.dark — SUPERFÍCIES AMEIXA PROFUNDO + LIMÃO SICILIANO)
+ * =========================================================================== */
+.dark {
+  color-scheme: dark;
+
+  --background: #160D17;
+  --foreground: #F4F5F6;              /* Contraste 17.43:1 (AAA) */
+
+  --card: #241626;
+  --card-foreground: #F4F5F6;
+
+  --popover: #241626;
+  --popover-foreground: #F4F5F6;
+
+  --primary: #C4E834;                 /* Limão Siciliano vibrante no modo escuro */
+  --primary-foreground: #160D17;      /* Contraste 13.53:1 (AAA) */
+
+  --secondary: #2F1D32;
+  --secondary-foreground: #EFEAF0;
+
+  --muted: #2B1A2E;
+  --muted-foreground: #B8A8BC;
+
+  --accent: #3A1B3D;
+  --accent-foreground: #C4E834;
+
+  --highlight: #C4E834;
+  --highlight-foreground: #160D17;
+
+  /* Marca Vezo no modo escuro: squircle Roxo oficial com contorno sutil + "V." Limão + wordmark claro */
+  --brand-mark-bg: #4A154B;
+  --brand-mark-fg: #C4E834;
+  --brand-mark-dot: #C4E834;
+  --brand-mark-border: #78337A;
+  --brand-wordmark: #F4F5F6;
+
+  --border: #3E2A42;
+  --input: #7A6380;
+  --ring: #C4E834;
+
+  --shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.25);
+  --shadow-sm: 0 2px 6px -1px rgba(0, 0, 0, 0.35), 0 1px 2px -1px rgba(0, 0, 0, 0.25);
+  --shadow-md: 0 10px 24px -4px rgba(0, 0, 0, 0.45), 0 4px 8px -2px rgba(0, 0, 0, 0.30);
+
+  /* Estados semânticos (Escuro) */
+  --destructive: #F87171;
+  --destructive-foreground: #3B0808;
+  --destructive-subtle: #351518;
+  --destructive-subtle-foreground: #FCA5A5;
+
+  --warning: #FBBF24;
+  --warning-foreground: #1C141D;
+  --warning-subtle: #2E240D;
+  --warning-subtle-foreground: #FDE68A;
+  --warning-accent: #C4E834;
+  --warning-accent-foreground: #160D17;
+
+  --success: #4ADE80;
+  --success-foreground: #0B2419;
+  --success-subtle: #142B1A;
+  --success-subtle-foreground: #A7E8B5;
+
+  /* Tokens semânticos de domínio — Agenda Vezo (Escuro) */
+  --slot-class: #C084FC;
+  --slot-class-bg: #321635;
+  --slot-class-fg: #F3DDF5;
+  --slot-class-border: #C084FC;
+
+  --slot-work: #8B7B91;
+  --slot-work-bg: #2B222E;
+  --slot-work-fg: #EAE4EC;
+  --slot-work-border: #8B7B91;
+
+  --slot-commute: #7B6C82;
+  --slot-commute-bg: #211824;
+  --slot-commute-fg: #CBC0D1;
+  --slot-commute-border: #7B6C82;
+
+  --slot-sleep: #6D5D7A;
+  --slot-sleep-bg: #1E1622;
+  --slot-sleep-stripe: #281E2E;
+  --slot-sleep-fg: #C3B6CC;
+  --slot-sleep-border: #6D5D7A;
+
+  --slot-conflict: #F87171;
+  --slot-conflict-bg: #351518;
+  --slot-conflict-fg: #FCA5A5;
+  --slot-conflict-border: #F87171;
+
+  --slot-study-proposed: #C4E834;
+  --slot-study-proposed-bg: #262E0E;
+  --slot-study-proposed-fg: #E2F88B;
+  --slot-study-proposed-border: #C4E834;
+
+  --slot-study-confirmed: #4ADE80;
+  --slot-study-confirmed-bg: #142B1A;
+  --slot-study-confirmed-fg: #A7E8B5;
+  --slot-study-confirmed-border: #4ADE80;
+}
+
+/* ===========================================================================
+ * 6. PADRÕES VISUAIS REUTILIZÁVEIS DOS BLOCOS DE AGENDA
+ *    Garantem separação visual inequívoca (fixo vs. sono vs. proposta vs. conflito)
+ * =========================================================================== */
+.vezo-slot-class {
+  background-color: var(--slot-class-bg);
+  color: var(--slot-class-fg);
+  border: var(--border-width) solid var(--border);
+  border-left: 4px solid var(--slot-class-border);
+  border-radius: var(--radius-md);
+}
+
+.vezo-slot-work {
+  background-color: var(--slot-work-bg);
+  color: var(--slot-work-fg);
+  border: var(--border-width) solid var(--border);
+  border-left: 4px solid var(--slot-work-border);
+  border-radius: var(--radius-md);
+}
+
+.vezo-slot-commute {
+  background-color: var(--slot-commute-bg);
+  color: var(--slot-commute-fg);
+  border: var(--border-width) solid var(--slot-commute-border);
+  border-radius: var(--radius-sm);
+}
+
+.vezo-slot-sleep {
+  background-color: var(--slot-sleep-bg);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--slot-sleep-bg),
+    var(--slot-sleep-bg) 8px,
+    var(--slot-sleep-stripe) 8px,
+    var(--slot-sleep-stripe) 16px
+  );
+  color: var(--slot-sleep-fg);
+  border: var(--border-width) solid var(--slot-sleep-border);
+  border-radius: var(--radius-md);
+}
+
+.vezo-slot-conflict {
+  background-color: var(--slot-conflict-bg);
+  color: var(--slot-conflict-fg);
+  border: 1.5px solid var(--slot-conflict-border);
+  border-left: 4px solid var(--slot-conflict-border);
+  border-radius: var(--radius-md);
+}
+
+.vezo-slot-study-proposed {
+  background-color: var(--slot-study-proposed-bg);
+  color: var(--slot-study-proposed-fg);
+  border: 2px dashed var(--slot-study-proposed-border);
+  border-radius: var(--radius-md);
+}
+
+.vezo-slot-study-confirmed {
+  background-color: var(--slot-study-confirmed-bg);
+  color: var(--slot-study-confirmed-fg);
+  border: var(--border-width) solid var(--slot-study-confirmed-border);
+  border-left: 4px solid var(--slot-study-confirmed-border);
+  border-radius: var(--radius-md);
+}
+
+/* ===========================================================================
+ * 7. SPLASH SCREEN ANIMADA DO PWA ("Vezo — Sua rotina, no seu ritmo.")
+ * =========================================================================== */
+@keyframes vezo-splash-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.88);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes vezo-splash-check-draw {
+  0% {
+    stroke-dashoffset: 100;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes vezo-splash-dot-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0);
+  }
+  68% {
+    opacity: 1;
+    transform: scale(1.16);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes vezo-splash-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes vezo-splash-progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.vezo-splash-overlay {
+  background-color: var(--vezo-plum);
+  color: #FFFFFF;
+}
+
+.vezo-splash-logo {
+  background-color: #360E37;
+  border: 1.5px solid rgba(196, 232, 52, 0.24);
+  color: var(--vezo-lime);
+  animation: vezo-splash-pop 440ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.vezo-splash-check-stroke {
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: vezo-splash-check-draw 640ms cubic-bezier(0.22, 1, 0.36, 1) 140ms forwards;
+}
+
+.vezo-splash-dot-pop {
+  fill: var(--vezo-lime);
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+  animation: vezo-splash-dot-pop 380ms cubic-bezier(0.34, 1.56, 0.64, 1) 620ms forwards;
+}
+
+.vezo-splash-title {
+  animation: vezo-splash-rise 460ms ease 240ms both;
+}
+
+.vezo-splash-slogan {
+  color: #EBDCEB;
+  animation: vezo-splash-rise 480ms ease 380ms both;
+}
+
+.vezo-splash-bar {
+  background-color: rgba(255, 255, 255, 0.22);
+}
+
+.vezo-splash-bar-fill {
+  background-color: var(--vezo-lime);
+  transform-origin: left center;
+  animation: vezo-splash-progress 1550ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vezo-splash-logo,
+  .vezo-splash-title,
+  .vezo-splash-slogan,
+  .vezo-splash-bar-fill {
+    animation: none;
+  }
+
+  .vezo-splash-check-stroke {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+
+  .vezo-splash-dot-pop {
+    animation: none;
+    opacity: 1;
+    transform: scale(1);
+  }
+}

@@ -1,0 +1,85 @@
+# Python e caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Ambientes Virtuais
+.venv/
+env/
+venv/
+
+# Variáveis de ambiente
+.env
+.env.*
+!.env.example
+
+# IDEs e Sistema Operacional
+.vscode/
+.idea/
+*.swp
+*.swo
+Thumbs.db
+.DS_Store
+
+# MLOps & Tracking Local
+mlruns/
+mlartifacts/
+.mlflow/
+
+# Banco Qdrant local e bancos SQLite locais
+data/qdrant/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite3
+
+# Dados locais e uploads (mantendo data/samples versionado para a entrega)
+data/*
+!data/samples/
+!data/samples/**
+uploads/
+
+# Ignorar modelos pesados
+models/
+*.bin
+*.pt
+*.pth
+*.gguf
+*.onnx
+*.safetensors
+
+# Ignorar mídias pesadas fora de data/samples e figuras do portal
+*.mp3
+*.wav
+*.ogg
+*.m4a
+*.png
+*.jpg
+*.jpeg
+*.pdf
+!data/samples/*.mp3
+!data/samples/*.wav
+!data/samples/*.ogg
+!data/samples/*.m4a
+!data/samples/*.png
+!data/samples/*.jpg
+!data/samples/*.jpeg
+!data/samples/*.pdf
+!docs/assets/figuras/*.png
+
+# Build artifacts & Egg-info
+*.egg-info/
+src/*.egg-info/
+*.egg
+build/
+dist/
+.eggs/
+
+# Traces multiagentes podem conter evidências e agendas privadas
+reports/multiagents/
+
+# Build local do Portal MkDocs (publicado via GitHub Actions)
+site/
