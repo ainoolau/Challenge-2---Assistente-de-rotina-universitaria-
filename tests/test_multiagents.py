@@ -863,3 +863,75 @@ def test_private_retriever_promotes_schedule_mirror_for_generic_schedule_query(
     gs12 = retriever.retrieve("Qual foi a nota de corte de Medicina na UnB em 2024?")
     assert gs12[0].source != "minha_agenda_vezo.txt"
     assert gs12[0].score < 0.24
+
+
+def test_private_retriever_fills_mirror_slots_and_prioritizes_events_over_header(
+    monkeypatch,
+):
+    """Quando só há minha_agenda_vezo.txt na sessão, preserva até 3 chunks e prioriza eventos sobre o cabeçalho."""
+    import src.data_pipeline.retrieval as retrieval
+    from src.agents.research_agent import QdrantRetriever
+    from src.data_pipeline.retrieval import SearchHit
+
+    header_hit = SearchHit(
+        score=0.76,
+        source="minha_agenda_vezo.txt",
+        text=(
+            "[Documento: minha_agenda_vezo.txt | Seção: Minha Agenda e Rotina no Vezo]\n"
+            "# Minha Agenda e Rotina no Vezo\n"
+            "- Hoje: Quarta-feira, 09/12/2026 (America/Sao_Paulo). Sono protegido: 22:00 às 06:00."
+        ),
+        task_type="texto",
+        chunk_index=0,
+    )
+    event_hit = SearchHit(
+        score=0.71,
+        source="minha_agenda_vezo.txt",
+        text=(
+            "[Documento: minha_agenda_vezo.txt | Seção: Seminário de Cálculo Numérico]\n"
+            "### Seminário de Cálculo Numérico\n\n"
+            "- Seminário de Cálculo Numérico (Aula, Presencial, Fixo): Quinta-feira 10/12/2026 14:00–16:00."
+        ),
+        task_type="texto",
+        chunk_index=1,
+    )
+
+    def fake_search(
+        client,
+        model,
+        query,
+        top_k=3,
+        collection="rotina_estudante_multimodal",
+        user_id=None,
+        *,
+        source=None,
+        reranker=None,
+        **kwargs,
+    ):
+        return [header_hit, event_hit]
+
+    monkeypatch.setattr(retrieval, "search", fake_search)
+
+    retriever = object.__new__(QdrantRetriever)
+    retriever.collection = "vezo_user_private"
+    retriever.user_id = "sess-mirror-only"
+    retriever.client = type(
+        "FakeClient", (), {"collection_exists": lambda self, _c: True}
+    )()
+    retriever.model = object()
+    retriever.reranker = object()
+    retriever.reranker_enabled = True
+    retriever.candidate_k = 10
+    retriever.fusion_alpha = 0.50
+    retriever.recommended_threshold = 0.24
+
+    # Consulta sobre compromissos: não descarta o chunk de evento nem deixa só o cabeçalho.
+    chunks = retriever.retrieve("O que eu tenho na minha agenda amanhã?")
+    assert len(chunks) == 2
+    assert "Seminário de Cálculo Numérico" in chunks[0].text
+    assert any("Sono protegido" in c.text for c in chunks)
+
+    # Consulta explícita sobre sono: mantém o chunk de preferências/sono no topo.
+    sleep_chunks = retriever.retrieve("Qual é o meu horário de sono protegido?")
+    assert len(sleep_chunks) == 2
+    assert "Sono protegido" in sleep_chunks[0].text
