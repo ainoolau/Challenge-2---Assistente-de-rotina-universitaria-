@@ -8,12 +8,12 @@
 
 ## Sumário
 
-1. [Visão Ponta a Ponta e Persistência Poliglota (Qdrant vs. SQLite)](#1-visão-ponta-a-ponta-e-persistência-poliglota-qdrant-vs-sqlite)
+1. [Visão Ponta a Ponta e Persistência Poliglota (Qdrant vs. SQLite)](#1-visao-ponta-a-ponta-e-persistencia-poliglota-qdrant-vs-sqlite)
 2. [Camada de Dados e RAG Idempotente com Guardrails LGPD](#2-camada-de-dados-e-rag-idempotente-com-guardrails-lgpd)
 3. [Sistema Multiagentes e Contratos Pydantic v2](#3-sistema-multiagentes-e-contratos-pydantic-v2)
-4. [Motor Determinístico Compartilhado (`src/core/planning.py`)](#4-motor-determinístico-compartilhado-srccoreplanningpy)
-5. [API FastAPI, Sessões Seguras e Fluxo de Confirmação (`src/api/`)](#5-api-fastapi-sessões-seguras-e-fluxo-de-confirmação-srcapi)
-6. [Guia Rápido para Rodar, Testar e Plugar o Frontend](#6-guia-rápido-para-rodar-testar-e-plugar-o-frontend)
+4. [Motor Determinístico Compartilhado (`src/core/planning.py`)](#4-motor-deterministico-compartilhado-srccoreplanningpy)
+5. [API FastAPI, Sessões Seguras e Fluxo de Confirmação (`src/api/`)](#5-api-fastapi-sessoes-seguras-e-fluxo-de-confirmacao-srcapi)
+6. [Guia Rápido para Rodar, Testar e Plugar o Frontend](#6-guia-rapido-para-rodar-testar-e-plugar-o-frontend)
 
 ---
 

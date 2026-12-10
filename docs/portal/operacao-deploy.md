@@ -1,6 +1,6 @@
-# Como Rodar & Arquitetura de Deploy
+# Como Rodar & Arquitetura de Produção
 
-Esta página reúne tudo o que você precisa para **executar o Vezo localmente** (para desenvolvimento ou demonstração offline) e a **arquitetura de deploy público** planejada para a demonstração aos mentores (`TASK-F5-07`).
+Esta página reúne os comandos exatos para **executar o Vezo localmente** (desenvolvimento, testes ou plano B offline na apresentação) e detalha a **arquitetura em produção** validada ao vivo em [`https://vezo-iota.vercel.app/`](https://vezo-iota.vercel.app/).
 
 ---
 
@@ -9,8 +9,9 @@ Esta página reúne tudo o que você precisa para **executar o Vezo localmente**
 ### Pré-requisitos
 - **Docker Desktop** (com Docker Compose v2)
 - **Node.js 20+** (para o PWA em `frontend/`)
-- **Python 3.11.x** (para scripts locais, ingestão e testes — versões `>=3.12` têm incompatibilidades com dependências de IA)
-- Uma chave da Groq (`GROQ_API_KEY`) no arquivo `.env` na raiz (copie de `.env.example`)
+- **Python 3.11.x** (`>=3.11,<3.12` — obrigatório para scripts locais, ingestão e testes; versões `>=3.12` têm incompatibilidades com dependências de IA)
+- Uma chave da Groq (`GROQ_API_KEY`) no arquivo `.env` local (copie de `.env.example`; nunca commite `.env`)
+- *(Opcional, apenas fora do Docker para transcrição de áudio local:)* **FFmpeg**. O OCR usa **RapidOCR ONNX (`latin`)** em Python puro, sem depender de binários externos como Tesseract no sistema operacional.
 
 ### Passo a passo rápido
 
@@ -21,10 +22,11 @@ Esta página reúne tudo o que você precisa para **executar o Vezo localmente**
     cp .env.example .env
     # Edite .env e preencha GROQ_API_KEY=...
 
-    docker compose -f infra/docker-compose.yml up -d --build
+    docker compose --env-file .env -f infra/docker-compose.yml up -d --build
     ```
 
-    Serviços disponíveis:
+    Serviços disponíveis após os healthchecks ficarem verdes:
+
     - **API FastAPI (Swagger):** `http://localhost:8000/docs`
     - **Qdrant Dashboard:** `http://localhost:6333/dashboard`
     - **MLflow UI:** `http://localhost:5000`
@@ -32,7 +34,10 @@ Esta página reúne tudo o que você precisa para **executar o Vezo localmente**
 === "2. Popular a base demo (25 docs)"
 
     ```bash
-    # Com QDRANT_URL apontando para o Docker
+    # Dentro do container da API (recomendado)
+    docker compose -f infra/docker-compose.yml exec api python -m src.data_pipeline.ingestion
+
+    # Ou localmente com .venv ativo apontando para o Qdrant Docker
     QDRANT_URL=http://localhost:6333 python -m src.data_pipeline.ingestion
     ```
 
@@ -42,13 +47,20 @@ Esta página reúne tudo o que você precisa para **executar o Vezo localmente**
     python scripts/smoke_e2e.py
     ```
 
-=== "4. Rodar o PWA (Next.js)"
+    *(Para validar a produção ao vivo pelo proxy da Vercel: `python scripts/smoke_e2e.py --api-only --api-url https://vezo-iota.vercel.app/api`.)*
+
+=== "4. Rodar o PWA (Next.js) & Portal MkDocs"
 
     ```bash
+    # Frontend PWA (http://localhost:3000)
     cd frontend
     npm ci
     npm run dev
-    # Acesse http://localhost:3000
+    ```
+
+    ```bash
+    # Portal de documentação local (http://127.0.0.1:8001)
+    python -m mkdocs serve -a 127.0.0.1:8001
     ```
 
 ---
@@ -56,53 +68,61 @@ Esta página reúne tudo o que você precisa para **executar o Vezo localmente**
 ## 2. Rodar testes e checagens de qualidade (paridade com CI)
 
 ```bash
-# Lint e formatação Python
+# Lint e formatação Python (Ruff)
 ruff check .
 ruff format --check .
 
-# Tipagem estática
+# Tipagem estática (MyPy)
 mypy src --ignore-missing-imports --no-warn-return-any
 
-# Suíte de testes offline (sem precisar de Docker ou Groq)
+# Suíte completa de CI (17 arquivos · 237 testes, sem Docker ou Groq)
 pytest tests/test_smoke.py tests/test_planning_core.py tests/test_multiagents.py \
        tests/test_api.py tests/test_ics_export.py tests/test_schedule_sync_and_import.py \
-       tests/test_benchmark_golden_set.py tests/test_zero_shot.py tests/test_guardrail_rag.py \
-       tests/test_chunking_structural.py tests/test_reranker.py tests/test_mlops.py -v
+       tests/test_blob_sync.py tests/test_fix_lgpd_uploads_persistence.py \
+       tests/test_multiplatform.py tests/test_recurrence.py \
+       tests/test_benchmark_golden_set.py tests/test_zero_shot.py \
+       tests/test_guardrail_rag.py tests/test_retrieval.py \
+       tests/test_chunking_structural.py tests/test_reranker.py \
+       tests/test_mlops.py -v
 
 # 4 cenários multiagentes simulados (0 chamadas externas)
 python scripts/demo_multiagents.py
 
 # Qualidade e build de produção do PWA
-cd frontend && npm run lint && npm run build
+cd frontend && npm run lint && npm run typecheck && npm run build
+
+# Validação estrita do portal MkDocs
+python -m mkdocs build --strict
 ```
 
 ---
 
-## 3. Arquitetura de Deploy Público (`TASK-F5-07`)
+## 3. Arquitetura de Produção Ativa (`https://vezo-iota.vercel.app/`)
 
-Para a demonstração pública dos mentores sem custo de nuvem, o maior gargalo técnico de qualquer app com **RAG + embeddings locais + reranker** é a **memória RAM**: o PyTorch + `paraphrase-multilingual-MiniLM-L12-v2` + Cross-Encoder (`mmarco-mMiniLMv2-L12-H384-v1`) + Whisper ultrapassa facilmente os 512 MB dos planos gratuitos tradicionais (como Render Free).
+Executar **PyTorch CPU + Embeddings MiniLM (384d) + Cross-Encoder Reranker + Whisper `tiny` + RapidOCR ONNX (`latin`)** demanda ~1,3–2,3 GiB de RAM em runtime — derrubando planos gratuitos de 512 MB.
 
-Por isso, implantamos o MVP em produção (`https://vezo-iota.vercel.app/`) com uma arquitetura 100% gratuita e de baixa latência no Brasil:
+A arquitetura em produção foi desenhada para rodar **100% gratuita** (via Azure for Students + Free Tiers), com baixa latência no Brasil, persistência durável e todos os modelos ativos:
 
 ```mermaid
 flowchart LR
-    User["Celular / Desktop dos Mentores"] --> Vercel["Vercel (Free)<br/>PWA Next.js + Proxy /api/*"]
-    Vercel -->|"HTTPS (Same-Origin Proxy)"| Azure["Azure Container Apps (Brazil South)<br/>2 vCPU · 4 GiB RAM · Scale-to-Zero<br/>FastAPI + Embeddings + Cross-Encoder + Multiagentes"]
-    GHCR["GitHub Actions → GHCR<br/>ghcr.io/ainoolau/vezo-api:latest"] -.->|"Pull automático da imagem"| Azure
-    Azure -->|"HTTPS + API Key"| QCloud["Qdrant Cloud (sa-east-1 · Free 1 GB)<br/>Base Demo (264 chunks) + Coleção Privada"]
+    User["Celular (PWA) / Desktop"] --> Vercel["Vercel (Free)<br/>PWA Next.js + Proxy Same-Origin /api/*"]
+    Vercel -->|"HTTPS · Cookie HttpOnly"| Azure["Azure Container Apps (Brazil South)<br/>2 vCPU · 4 GiB RAM · Scale-to-Zero<br/>FastAPI + MiniLM + Cross-Encoder + RapidOCR + Whisper"]
+    GHCR["GitHub Actions → GHCR<br/>ghcr.io/ainoolau/vezo-api:&lt;sha&gt;"] -.->|"Deploy imutável"| Azure
+    Azure -->|"HTTPS SAS · Backup em escritas"| Blob[("Azure Blob Snapshot Sync<br/>vezo.db persistente (db_persistent=true)")]
+    Azure -->|"HTTPS + API Key"| QCloud["Qdrant Cloud (sa-east-1 · Free 1 GB)<br/>Base Demo (265 chunks) + Coleção Privada"]
     Azure -->|"HTTPS + API Key"| Groq["Groq Cloud API<br/>openai/gpt-oss-20b"]
-    Azure --> SQLite[("SQLite local<br/>Sessões de demonstração")]
 ```
 
-### Por que essa combinação funciona tão bem?
+### Papel de cada camada em produção
 
-| Camada | Serviço | Por que escolhemos | Atenção importante |
+| Camada | Serviço | Por que escolhemos | Detalhe operacional |
 | :--- | :--- | :--- | :--- |
-| **Frontend PWA** | **Vercel** | Deploy contínuo direto do diretório `frontend/`, HTTPS automático e proxy same-origin (`/api/*` → Backend) para manter o cookie `HttpOnly` funcionando no celular (iOS/Android). | Configurar `NEXT_PUBLIC_API_URL=/api`, `API_PROXY_TARGET=https://vezo-api.bluepond-e78cd2bf.brazilsouth.azurecontainerapps.io`, `Root Directory = frontend` e `Framework Preset = Next.js`. |
-| **Backend API + IA** | **Azure Container Apps (`Brazil South`)** | **Azure for Students** (US$ 100/ano sem cartão) no plano *Consumption* com **`2 vCPU` e `4 GiB RAM`** — roda FastAPI, MiniLM, Whisper, Tesseract e **Cross-Encoder Reranker 100% ativo (`VEZO_ENABLE_RERANKER=true`)** com latência local no Brasil! | Escala `minReplicas: 0` / `maxReplicas: 1` economiza créditos; aquecer `/api/health` 2 min antes da demo para evitar *cold start* (~15–25s). |
-| **Registro de Imagem** | **GitHub Container Registry (GHCR)** | Workflow `.github/workflows/docker-publish.yml` compila o `Dockerfile` (`linux/amd64` com os 3 modelos pré-baixados) e publica grátis em `ghcr.io/ainoolau/vezo-api:latest` sem precisar pagar ACR. | Manter o pacote `vezo-api` com visibilidade **Public** no GitHub Packages. |
-| **Banco Vetorial** | **Qdrant Cloud (`sa-east-1`)** | Plano gratuito permanente (1 GB RAM / 4 GB disco) na América do Sul, já suportado nativamente via `QDRANT_URL` + `QDRANT_API_KEY`. | Base demo ingerida em `rotina_estudante_multimodal`; coleção privada `vezo_user_private` é criada automaticamente sob demanda com filtro estrito por `user_id`. |
-| **LLM** | **Groq Cloud** | Inferência ultrarrápida do `openai/gpt-oss-20b` (~4s E2E em produção), com pacing já embutido contra HTTP 429. | Configurar `GROQ_API_KEY` nas variáveis de ambiente do contêiner (nunca no repositório). |
+| **Frontend PWA** | **Vercel** | Deploy contínuo a partir de `frontend/`, HTTPS automático e proxy same-origin (`/api/*` → Azure), garantindo cookies `HttpOnly` no iOS/Android sem bloqueio cross-site. | Variáveis `NEXT_PUBLIC_API_URL=/api` e `API_PROXY_TARGET=https://vezo-api.bluepond-e78cd2bf.brazilsouth.azurecontainerapps.io`. |
+| **Backend API + IA** | **Azure Container Apps (`Brazil South`)** | **Azure for Students** em perfil *Consumption* com **`2 vCPU` e `4 GiB RAM`** — executa FastAPI, MiniLM, **Cross-Encoder Reranker (`VEZO_ENABLE_RERANKER=true`)**, RapidOCR ONNX (`latin`) e Whisper `tiny` com baixa latência em São Paulo. | `Active Revisions Mode = Single`, `minReplicas: 0`, `maxReplicas: 1`. Aquecer `GET /api/health` 2 minutos antes da apresentação (~15–25 s de cold start). |
+| **Persistência Durável** | **SQLite + Azure Blob Snapshot Sync (`src/api/blob_sync.py`)** | Contorna a limitação de Express Environments do Azure for Students (que não montam Azure Files) com stdlib pura + `sqlite3.Connection.backup`, restaurando no startup e enviando snapshots apenas em escritas (`GET` = 0 PUT). | Segredo `VEZO_DB_BLOB_SAS_URL` via `secretref` no Azure; expõe **`"db_persistent": true`** em `GET /api/health`. |
+| **Registro de Imagem** | **GitHub Container Registry (GHCR)** | `.github/workflows/docker-publish.yml` compila `linux/amd64` com `PRELOAD_MODELS=true` (embutindo MiniLM, Cross-Encoder, Whisper `tiny` e os 3 `.onnx` do RapidOCR `latin`) sem custo de ACR. | Tags imutáveis `ghcr.io/ainoolau/vezo-api:<git-sha>` e `:latest`. |
+| **Banco Vetorial** | **Qdrant Cloud (`sa-east-1`)** | Plano gratuito permanente (1 GB RAM / 4 GB disco) na América do Sul, conectado via `QDRANT_URL` + `QDRANT_API_KEY`. | Base demo em `rotina_estudante_multimodal` + coleção privada `vezo_user_private` criada sob demanda com filtro estrito por `user_id`. |
+| **LLM** | **Groq Cloud** | Inferência rápida do `openai/gpt-oss-20b` (`max_completion_tokens=2048`), com pacing `VEZO_LLM_MIN_CALL_INTERVAL=1.5` e tratamento explícito de `HTTP 429`. | `GROQ_API_KEY` configurada exclusivamente como segredo no ambiente do contêiner. |
 
-!!! tip "Guia completo passo a passo e evidências de produção"
-    O passo a passo detalhado — incluindo variáveis de ambiente exatas, contorno do `appLogsConfiguration` no Portal do Azure, ingestão no Qdrant Cloud e resultados do smoke test em produção — está documentado em [Guia de Deploy Público do MVP](../deploy_mvp.md).
+!!! tip "Guia operacional passo a passo"
+    Para provisionar uma nova instância do zero (comandos `az`, criação da SAS URL `rcw`, variáveis de ambiente exatas e contorno de Express Environments), consulte [Guia de Deploy Público do MVP](../deploy_mvp.md).

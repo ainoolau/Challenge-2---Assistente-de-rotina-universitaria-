@@ -1,6 +1,6 @@
 # Jornada do Projeto — Como Construímos o Vezo
 
-Esta página conta a história real de engenharia do **Vezo** da Sprint 1 até a entrega final (`11/12/2026`, com apresentação em `14/12/2026`). Em vez de mostrar apenas o resultado pronto, registramos **cada problema enfrentado, o que medimos e por que tomamos cada decisão**.
+Esta página registra a evolução real de engenharia do **Vezo** da Sprint 1 até o congelamento do MVP (`11/12/2026`, com apresentação na banca em `14/12/2026`). Em vez de mostrar apenas o produto pronto, documentamos **cada gargalo encontrado, o que medimos empiricamente e o porquê de cada decisão técnica**.
 
 ---
 
@@ -8,84 +8,91 @@ Esta página conta a história real de engenharia do **Vezo** da Sprint 1 até a
 
 ```mermaid
 flowchart TD
-    S2["Sprint 2 — Base Multimodal & Busca Vetorial<br/>25 docs LGPD · OCR + Whisper · Qdrant · Hit@3 90,9%"]
+    S2["Sprint 2 — Base Multimodal & Busca Vetorial<br/>25 docs LGPD · Qdrant 384d · Hit@3 90,9%"]
     S3["Sprint 3 — Benchmark LLM vs. RAG<br/>Golden Set (GS-01..12) · Zero-Shot vs. Naive vs. Guardrail"]
-    M1["Evolução do RAG (#80 e #84)<br/>Chunking Estrutural + Contextual Retrieval + Reranking → MRR 0,9318"]
-    MA["Sistema Multiagentes + Motor Determinístico<br/>3 agentes Pydantic · Sono protegido · Confirmação obrigatória"]
-    MVP["MVP Integrado (API + MLOps + PWA)<br/>FastAPI · SQLite · MLflow · RAG Privado · Áudio · Paleta 60-30-10 · .ics"]
-    DEP["Documentação & Deploy Público<br/>Portal MkDocs Pages · Vercel PWA · Azure Container Apps (4 GiB) · Qdrant Cloud"]
+    M1["Evolução do RAG (#80 e #84)<br/>Chunking Estrutural v3.0.2 + Cross-Encoder alpha=0,50 → MRR 0,9318"]
+    MA["Sistema Multiagentes + Motor Determinístico<br/>3 agentes Pydantic v2 · Sono protegido · Confirmação obrigatória"]
+    MVP["MVP Integrado & Deploy Público<br/>FastAPI · SQLite + Azure Blob Sync · Vercel + Azure (4 GiB) + Qdrant Cloud"]
+    RF["Reta Final Pós-QA (RF-01..RF-05)<br/>Recorrência Real · QR Code Zero-PII · RapidOCR Híbrido · UX-06 · Release main"]
 
-    S2 --> S3 --> M1 --> MA --> MVP --> DEP
+    S2 --> S3 --> M1 --> MA --> MVP --> RF
 ```
 
 ---
 
 ## Fase 1 — Curadoria Multimodal e Privacidade (LGPD)
 
-- **O desafio:** dados universitários reais vêm em formatos muito diferentes (PDFs oficiais, fotos de horários, áudios do WhatsApp) e contêm dados pessoais sensíveis.
-- **O que fizemos:**
+- **O desafio:** a rotina universitária vive espalhada em formatos heterogêneos (PDFs de editais e planos de ensino, prints de grades horárias, áudios de WhatsApp) frequentemente repletos de dados pessoais.
+- **O que construímos:**
   - Curamos e anonimizamos **25 documentos reais** (`DOC-01` a `DOC-25`: 9 PDFs, 7 imagens, 8 áudios e 1 TXT com 8 perfis de rotina) em `data/samples/`.
-  - Criamos extratores dedicados em `src/data_pipeline/extractors.py` (PyMuPDF + fallback OCR Tesseract `por`, Whisper `tiny` para áudio em português e `python-docx`).
-  - Adicionamos um **sanitizador de PII** (`src/data_pipeline/sanitizer.py`) e **guardrails automáticos no CI** que bloqueiam o envio de mídias privadas, arquivos `> 10 MB`, `.env` ou pesos de modelos fora das áreas permitidas.
-- **Lição aprendida (`M-01`):** o primeiro modelo de embeddings (`all-MiniLM-L6-v2`, focado em inglês) errava buscas simples em português. Trocar para **`paraphrase-multilingual-MiniLM-L12-v2` (384d)** elevou imediatamente o retrieval para `Hit@3 = 90,9%`.
+  - Criamos o pipeline de extração multimodal (`src/data_pipeline/extractors.py`) e um **sanitizador local de PII** (`src/data_pipeline/sanitizer.py`) que mascara CPF, e-mail, telefone e matrícula **antes** de qualquer indexação ou chamada externa.
+  - Adicionamos **guardrails automáticos no CI** bloqueando mídias fora de `data/samples/`, arquivos `> 10 MB`, `.env`, bancos locais e pesos de modelos (`.bin`, `.pt`, `.onnx`, `.safetensors`).
+- **Lição aprendida (`M-01`):** o modelo inicial de embeddings (`all-MiniLM-L6-v2`, voltado ao inglês) falhava em buscas simples em português. A migração para **`paraphrase-multilingual-MiniLM-L12-v2` (384d, `COSINE`)** elevou o retrieval inicial para `Hit@3 = 90,9%`.
 
 ---
 
 ## Fase 2 — Prova Científica: LLM Puro vs. RAG vs. Guardrail
 
-Antes de sair construindo a interface, precisávamos responder com dados a uma pergunta fundamental: **precisamos mesmo de RAG e de um guardrail, ou um LLM moderno sozinho dá conta?**
+Antes de construir a interface, respondemos com métricas: **um LLM moderno sozinho resolve a rotina universitária, ou RAG + Guardrail são indispensáveis?**
 
-Criamos o **Golden Set oficial** (`tests/benchmark_llm_rag_queries.json`): 11 perguntas factuais cobrindo PDFs, OCR e áudios (`GS-01` a `GS-11`) + 1 pergunta propositalmente fora de domínio (`GS-12` — nota de corte de Medicina na UnB), todas validadas por contrato JSON Schema (`contract_version: 1.0.0`).
+Construímos o **Golden Set oficial v1.0.0** (`tests/benchmark_llm_rag_queries.json`): 11 perguntas factuais cobrindo PDFs, imagens e áudios (`GS-01`–`GS-11`) + 1 pergunta propositalmente fora de domínio (`GS-12` — nota de corte de Medicina na UnB), validado por JSON Schema Draft 2020-12.
 
 | Experimento | O que descobrimos | Decisão resultante |
 | :--- | :--- | :--- |
-| **Cenário 1 — Zero-Shot (LLM puro)** | Sem acesso aos documentos, o modelo **alucinava** datas/horários e respondeu `GS-12` normalmente. Também descobrimos que `reasoning_effort="low"` consome parte do orçamento de tokens, exigindo `max_completion_tokens=2048` (`M-02`). | LLM puro é inviável para rotina universitária real. |
-| **Cenário 3 — Naive RAG** | Passou a acertar fatos dos documentos, mas continuava chamando o LLM mesmo na `GS-12` (gastando tokens à toa com trechos irrelevantes). | RAG sozinho ainda desperdiça tokens e corre risco de alucinar fora de domínio. |
-| **Cenário 4 — Guardrail RAG** | Com trava pré-LLM (`top_score >= 0,50`), **11/11 perguntas válidas passaram** e **`GS-12` foi bloqueada antes do LLM (`0` tokens)**! | **Arquitetura aprovada** como núcleo oficial do Vezo. |
+| **Cenário 1 — Zero-Shot (LLM puro)** | Sem acesso aos documentos, o modelo **alucinava** datas/horários e respondeu `GS-12` normalmente. Também diagnosticamos que `reasoning_effort="low"` consome orçamento interno de saída, levando à padronização de `max_completion_tokens=2048` (`M-02`). | LLM puro é inadequado para rotina acadêmica real. |
+| **Cenário 3 — Naive RAG** | Passou a acertar fatos documentais, mas continuou chamando o LLM mesmo na `GS-12` com trechos irrelevantes. | RAG sem trava pré-LLM desperdiça tokens e mantém risco fora de escopo. |
+| **Cenário 4 — Guardrail RAG** | Com trava pré-LLM (`top_score >= 0,50`), **11/11 perguntas válidas passaram** e **`GS-12` foi bloqueada com `0` tokens gastos**. | **Arquitetura aprovada** como núcleo oficial do Vezo. |
 
 ---
 
 ## Fase 3 — Diagnóstico Profundo e Evolução do Retrieval (`#80` e `#84`)
 
-Mesmo com o Guardrail funcionando, analisamos os erros qualitativos do Cenário 4 e encontramos **a causa raiz** (`M-05`):
+Auditando os erros qualitativos do Cenário 4, chegamos à **causa raiz** (`M-05`):
 
-1. **Chunks fixos de 500 caracteres** cortavam linhas de tabelas no meio e separavam o nome de um estudante da sua rotina em `perfis_rotina_forms.txt`.
-2. **Limite oculto de tokens:** descobrimos que o `paraphrase-multilingual-MiniLM-L12-v2` trunca silenciosamente qualquer texto acima de **128 tokens**!
-3. **Experimento descartado com maturidade (`M-04`):** chegamos a testar *fine-tuning* de embeddings com *Triplet Loss* sobre os 162 chunks antigos — e os números **pioraram**. Em vez de forçar um modelo "ajustado" sobre dados quebrados, **pausamos o fine-tuning** e atacamos a causa real: a qualidade dos chunks e do ranking.
+1. **Chunks fixos de 500 caracteres** cortavam tabelas no meio e separavam o identificador do estudante da sua rotina em `perfis_rotina_forms.txt`.
+2. **Truncamento silencioso:** o encoder `paraphrase-multilingual-MiniLM-L12-v2` possui `max_seq_length = 128` tokens reais — tudo além disso era descartado em silêncio.
+3. **Decisão científica sobre Fine-Tuning (`M-04`):** testamos *fine-tuning* com *Triplet Loss* sobre os 162 chunks antigos e as métricas **pioraram**. Em vez de insistir em overfitting sobre dados fragmentados, pausamos o fine-tuning e investimos em **engenharia de dados e ranking**.
 
-### O que fizemos e quanto melhorou
+### Resultados das duas ondas de melhoria
 
 1. **Chunking Estrutural + Contextual Retrieval (`#80`, `INGESTION_VERSION = "3.0.2"`):**
-   - Cada tipo de documento passou a ser fatiado respeitando sua estrutura (perfis isolados, linhas de tabela preservadas, seções inteiras) e respeitando o limite real de `128` tokens.
-   - Cada chunk recebeu um cabeçalho compacto (`[Documento: ... | Perfil/Seção: ...]`).
-   - Resultado: `Hit@1` saltou imediatamente (`54,5% → 63,6%` no Eval; `72,7%` e `Hit@3 = 100%` no Golden Set).
+   - Perfis isolados, preservação de linhas de tabelas, cabeçalho contextual compacto (`[Documento: ... | Perfil/Seção: ...]`) e controle estrito pelo tokenizador real (`MAX_EMBEDDING_TOKENS = 128`).
+   - Resultado: `Hit@1` saltou de `54,5% → 63,6%` no `EVAL_DATASET` e alcançou `72,7%` (`Hit@3 = 100%`) no Golden Set.
 2. **Reranking em 2 Etapas (`#84`):**
-   - Em vez de confiar só na busca rápida (Bi-Encoder Top-3), buscamos **Top-10** candidatos e reordenamos com um **Cross-Encoder multilíngue** (`mmarco-mMiniLMv2-L12-H384-v1`).
-   - Fizemos um estudo de ablação e provamos que a **fusão equilibrada `50% Cross-Encoder + 50% Cosseno` (`alpha = 0,50`)** superou o Cross-Encoder puro (que sofria com transcrições ruidosas do Whisper!).
-   - Resultado final no Golden Set: **`Hit@1 = 90,9%` (+18,2 pp)** e **`MRR = 0,9318`**, mantendo **`100%` de bloqueio em `GS-12`**.
+   - Busca `Top-10` via Bi-Encoder seguida de reordenação `Top-3` via Cross-Encoder multilíngue (`mmarco-mMiniLMv2-L12-H384-v1`).
+   - Estudo de ablação demonstrou que a **fusão convexa `50% Cross-Encoder + 50% Cosseno` (`alpha = 0,50`)** superou o Cross-Encoder puro em transcrições do Whisper e preservou margem positiva limpa (`+0,0501`) no limiar **`0,24`**.
+   - Resultado no Golden Set: **`Hit@1 = 90,9%` (+18,2 pp)** e **`MRR = 0,9318`**, mantendo **`100%` de bloqueio em `GS-12`**.
 
 ---
 
 ## Fase 4 — Sistema Multiagentes + Motor Determinístico
 
-Transformamos o RAG em um **assistente de ação segura** separando o que é **probabilístico** (linguagem) do que é **determinístico** (matemática de agenda):
+Separamos estritamente **interpretação linguística (IA)** de **cálculo e regras (código Python)**:
 
-- **`ResearchAgent`**: decompõe perguntas compostas, consulta o Qdrant, aplica o guardrail e **verifica em código** se cada citação existe literalmente no trecho recuperado.
-- **`AnalysisPlanningAgent`**: sintetiza a resposta vinculada a `[C1: arquivo.ext]` e aciona o motor Python (`src/core/planning.py`).
-- **`ValidationAgent`**: audita em **2 níveis** (1º regras exatas em código sem gastar LLM; 2º auditoria semântica). Se encontrar falha, dispara no máximo **1 rodada de correção**; se falhar de novo, abstém com segurança.
-- **Motor `src/core/planning.py`**: aloca blocos de até 60 min respeitando fuso IANA, virada de meia-noite, horário de verão (DST), janelas de sono protegido, prazos e prioridades — sempre com `requires_confirmation=True`.
+- **`ResearchAgent`**: decompõe perguntas compostas, consulta o Qdrant, aplica o guardrail pré-LLM e **verifica caractere por caractere** se cada citação existe literalmente no trecho recuperado.
+- **`AnalysisPlanningAgent`**: redige afirmações vinculadas a `[C1: arquivo.ext]` e delega 100% da alocação de horários ao motor determinístico (`src/core/planning.py`).
+- **`ValidationAgent`**: audita em **2 níveis** (1º regras estruturais e `audit_plan()` em código com `0` tokens; 2º auditoria semântica LLM), com no máximo **1 rodada de correção** (teto de 6 chamadas LLM) e abstenção segura em caso de falha persistente.
+- **Motor `src/core/planning.py`**: aloca blocos sustentáveis (`30–60 min`) no fuso IANA, respeitando virada de meia-noite, horário de verão (DST), sono protegido, buffers e compromissos fixos — sempre com `requires_confirmation=True`.
 
 ---
 
-## Fase 5 — Produto Completo: API, Observabilidade, PWA e `.ics`
+## Fase 5 — Produto Integrado, Observabilidade e Deploy Público
 
-Com o núcleo sólido, construímos o produto ponta a ponta:
+- **API FastAPI (`src/api/`) + MLOps (`src/mlops/tracker.py`):** sessões com cookie `HttpOnly` (30 dias, sliding expiration), CRUD protegido (`HTTP 409` contra invasão de sono ou edição acidental de fixos), otimização/rebalanceamento com versionamento otimista, exportação `.ics` (RFC 5545), RAG privado (`vezo_user_private`) + gravação de áudio ao vivo e telemetria sanitizada no MLflow.
+- **Infraestrutura Pública Gratuita (`M-11`):** **Vercel** (PWA + proxy same-origin `/api/*`) + **Azure Container Apps** (`Brazil South`, `2 vCPU / 4 GiB RAM`, `VEZO_ENABLE_RERANKER=true`) + **Qdrant Cloud (`sa-east-1`)** + **Azure Blob Snapshot Sync** (`src/api/blob_sync.py`, garantindo `"db_persistent": true` sobre Express Environments mesmo com *scale-to-zero*).
 
-- **API FastAPI + SQLite (`src/api/`):** sessões persistentes com cookie `HttpOnly`, CRUD protegido contra invasão de sono (`HTTP 409`) e edição acidental de eventos fixos, otimização, rebalanceamento por imprevistos e versionamento otimista de propostas (`schedule_version`).
-- **RAG Privado + Espelho de Agenda + Áudio ao vivo:** cada estudante pode subir seus próprios PDFs/imagens/áudios (ou gravar direto do microfone!) em uma coleção isolada (`vezo_user_private`), e sua agenda é espelhada automaticamente para consultas no chat — além de importar compromissos de documentos ou mensagens com confirmação.
-- **Observabilidade MLOps (`src/mlops/tracker.py`):** latência real, tempo de pacing (`rate_limit_wait_ms`), tokens, abstenções e métricas de retrieval registrados no **MLflow** sem vazar chaves ou texto privado.
-- **PWA Instalável (`frontend/`):** Next.js + Tailwind CSS + shadcn/ui com a **paleta oficial 60-30-10 votada pela equipe** (Cinza Concreto `#F4F5F6`, Roxo Vibrante `#4A154B`, Limão Siciliano `#C4E834`), Splash Screen animada e contraste WCAG AAA.
-- **Exportação `.ics` (`TASK-F4-06`):** download da agenda no padrão RFC 5545 para Google Agenda, Apple Calendar e Outlook.
+---
 
-!!! note "Gestão madura de escopo (`M-09`)"
-    Para proteger a qualidade da entrega de `11/12/2026`, formalizamos cortes conscientes de escopo pós-MVP (registrados em [`MEMORY.md`](../MEMORY.md)): fine-tuning supervisionado (`#16`), extrator JSON isolado (`#52`) e fixtures extras já cobertas pelos testes P0 (`#53`). Todo corte foi documentado com justificativa técnica.
+## Fase 6 — Hardening Pós-QA, Migração RapidOCR & Fechamento (`RF-01`–`RF-05`)
+
+Os testes reais da equipe no celular e no desktop revelaram melhorias de altíssimo impacto entregues na reta final:
+
+1. **Recorrência Semanal Real & Horários Flexíveis por Dia (`M-11`):** tabelas `schedule_rules` e `schedule_rule_exceptions` (`skip`/`override`) + expansor puro `src/api/recurrence.py` (`ZoneInfo` DST-safe), permitindo editar um dia isolado ou toda a série com horários e deslocamentos diferentes por dia da semana.
+2. **Acesso Multiplataforma Zero-PII (`M-11`):** pareamento entre celular e computador via **QR Code SVG 100% local** (ISO/IEC 18004) e código curto de 5 minutos (`/conectar`), com `POST /sessions/logout`, `DELETE /sessions/devices/others` e `DELETE /sessions/me` (revogação total LGPD).
+3. **Importação Determinística de Grades & Gate Anti-Ementa (`RF-02`, `M-13`):** refatoração de `src/api/document_import.py` para o LLM extrair apenas regras semanais compactas (~70% menos tokens), delegando 100% da expansão de datas ao `recurrence.py` + `planning.py`, com gate pré-LLM (`has_concrete_schedule_signals()`) que impede falsos positivos em ementas/grades curriculares sem horário.
+4. **Tabelas em PDF + Migração para RapidOCR Híbrido (`RF-03`/`RF-04`, `M-14`):** ativação de `pymupdf.find_tables()` em PDFs digitais e **Spike A/B** provando superioridade do **RapidOCR (`onnxruntime`, `latin_PP-OCRv5_rec_mobile`)** sobre o Tesseract (`+15%` acentos PT-BR, `0` dias corrompidos, `63` linhas Markdown em tabelas sem borda, `+18,2 pp Hit@1` no `EVAL_DATASET`, `~60 MB` RSS em repouso). Migração concluída em modo híbrido (folha de contato em lote para grades com bordas + reconstrução geométrica `(x, y)` em `src/data_pipeline/ocr_layout.py`), removendo 100% do Tesseract do código e do `Dockerfile`.
+5. **UX Desktop & Identidade Visual (`UX-06`, `M-15`):** nova logo oficial vetorizada em SVG (`V.` Limão Siciliano em squircle Roxo), Dark Mode sem FOUC, **grade semanal horizontal de 7 colunas (`DOM–SAB`)** no Desktop, Chat lateral recolhível preservando histórico e **Drawer `Planejar`** no topo.
+6. **Rodada Final de QA & Prontidão para `main` (`PRs #123–#127`, `M-17`):** correções de sono/mobile, horários falados em áudio, contrato `HTTP 429` no chat e garantia do espelho da agenda (`minha_agenda_vezo.txt`) no Top-3 — culminando em **`237/237` testes verdes** e **`10/10 PASS`** ao vivo em produção (`c2abef4`).
+
+!!! note "Gestão madura de escopo (`M-09` e `M-12`)"
+    Para proteger a qualidade do congelamento em `11/12/2026`, registramos formalmente em [`MEMORY.md`](../MEMORY.md) os cortes conscientes para pós-MVP: fine-tuning de embeddings (`#16`), extrator JSON isolado (`#52`), fixtures redundantes (`#53`), busca híbrida BM25+Dense+RRF (`P2-06`), Google Calendar OAuth (`P2-02`) e fallback VLM sob demanda (`P2-04`).
