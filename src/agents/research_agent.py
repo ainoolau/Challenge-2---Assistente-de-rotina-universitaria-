@@ -21,9 +21,29 @@ _PERSONAL_SCHEDULE_QUERY_RE = re.compile(
 )
 
 
+_SLEEP_OR_PREFS_QUERY_RE = re.compile(r"(?i)\b(?:sono|dormir|acordar|fuso|timezone)\b")
+
+
 def is_personal_schedule_query(question: str) -> bool:
     """Retorna True se a pergunta consulta diretamente a agenda/rotina pessoal da sessão."""
     return bool(_PERSONAL_SCHEDULE_QUERY_RE.search(question or ""))
+
+
+def _is_mirror_header_only(text: str) -> bool:
+    """Identifica o chunk de cabeçalho/preferências do espelho sem compromissos ou metas."""
+    has_header = "# Minha Agenda e Rotina no Vezo" in text or "Sono protegido:" in text
+    has_schedule_body = any(
+        marker in text
+        for marker in (
+            "### ",
+            "## Próximos",
+            "## Rotina",
+            "## Metas",
+            "## Histórico",
+            "## Compromissos",
+        )
+    )
+    return has_header and not has_schedule_body
 
 
 def normalize(text):
@@ -167,7 +187,7 @@ class QdrantRetriever:
                     self.client,
                     self.model,
                     question,
-                    top_k=3,
+                    top_k=5,
                     collection=self.collection,
                     user_id=self.user_id,
                     source="minha_agenda_vezo.txt",
@@ -176,6 +196,14 @@ class QdrantRetriever:
                     fusion_alpha=self.fusion_alpha,
                 )
                 if mirror_hits:
+                    if len(mirror_hits) > 1 and not _SLEEP_OR_PREFS_QUERY_RE.search(
+                        question or ""
+                    ):
+                        ordered_mirror = [
+                            h for h in mirror_hits if not _is_mirror_header_only(h.text)
+                        ] + [h for h in mirror_hits if _is_mirror_header_only(h.text)]
+                    else:
+                        ordered_mirror = list(mirror_hits)
                     promoted_mirror = [
                         replace(
                             hit,
@@ -183,7 +211,7 @@ class QdrantRetriever:
                         )
                         if idx == 0 and hit.score < self.recommended_threshold
                         else hit
-                        for idx, hit in enumerate(mirror_hits)
+                        for idx, hit in enumerate(ordered_mirror)
                     ]
                     if passed_gate:
                         non_mirror = [
@@ -192,7 +220,9 @@ class QdrantRetriever:
                             if PureWindowsPath(h.source.replace("/", "\\")).name
                             != "minha_agenda_vezo.txt"
                         ]
-                        hits = [*non_mirror[:2], promoted_mirror[0]]
+                        kept_non_mirror = non_mirror[:2]
+                        mirror_slots = max(1, 3 - len(kept_non_mirror))
+                        hits = [*kept_non_mirror, *promoted_mirror[:mirror_slots]]
                     else:
                         hits = promoted_mirror[:3]
             elif passed_gate and not has_mirror:
